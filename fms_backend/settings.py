@@ -63,7 +63,7 @@ MIDDLEWARE = [
 # --------------------------------------------------
 # URLS & TEMPLATES
 # --------------------------------------------------
-ROOT_URLCONF = "FMS.urls"
+ROOT_URLCONF = "fms_backend.urls"
 
 TEMPLATES = [
     {
@@ -81,7 +81,7 @@ TEMPLATES = [
     },
 ]
 
-WSGI_APPLICATION = "FMS.wsgi.application"
+WSGI_APPLICATION = "fms_backend.wsgi.application"
 
 # --------------------------------------------------
 # DATABASE (PostgreSQL)
