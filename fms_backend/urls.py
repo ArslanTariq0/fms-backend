@@ -18,4 +18,10 @@ urlpatterns = [
 
     #Inventory Urls
     path('api/', include('inventory.urls')),
+
+    #Customer Urls
+    path('api/', include('customer.urls')),
+
+    #Purchase Urls
+    path('api/', include('purchase.urls')),
 ]
