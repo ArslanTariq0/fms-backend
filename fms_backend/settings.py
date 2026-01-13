@@ -44,7 +44,9 @@ INSTALLED_APPS = [
     #CustomApps
     "product",
     "supplier",
-    "inventory"
+    "inventory",
+    "purchase",
+    "customer"
 ]
 
 # --------------------------------------------------
