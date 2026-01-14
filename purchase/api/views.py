@@ -1,14 +1,13 @@
-# core/api/views.py
 from rest_framework import viewsets
-from rest_framework.permissions import IsAuthenticated
-from utils.pagination import NormalPagination
-from purchase.models import Purchase
-from .serializers import PurchaseSerializer
+from purchase.models import Purchase,PurchasePayment
+from .serializers import PurchaseSerializer,PurchasePaymentSerializer
 
 
-class PurchaseModelViewSet(viewsets.ModelViewSet):
-    
-    queryset = Purchase.objects.all()
+class PurchaseViewSet(viewsets.ModelViewSet):
+    queryset = Purchase.objects.all().order_by('-id')
     serializer_class = PurchaseSerializer
-
     
+class PurchasePaymentViewSet(viewsets.ModelViewSet):
+    queryset = PurchasePayment.objects.all()
+    serializer_class = PurchasePaymentSerializer
+   
