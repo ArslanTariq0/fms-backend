@@ -27,5 +27,6 @@ urlpatterns = [
 
     #Sales Urls
     path('api/', include('sales.urls')),
+path("api/users/", include("users.urls")),
 
 ]
