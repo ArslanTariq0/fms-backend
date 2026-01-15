@@ -27,8 +27,7 @@ class Purchase(WithTimeStamps):
     subtotal = models.DecimalField(max_digits=14, decimal_places=2, default=0, verbose_name="Subtotal (before discount)")
     discount = models.DecimalField(max_digits=14, decimal_places=2, default=0, verbose_name="Discount Amount")
     total = models.DecimalField(max_digits=14, decimal_places=2, default=0, verbose_name="Total Amount (after discount)")
-    is_active = models.BooleanField(default=True)
-
+    
     class Meta:
         verbose_name = "Purchase"
         verbose_name_plural = "Purchases"
@@ -58,9 +57,7 @@ class PurchasePayment(WithTimeStamps):
         FULL = "FULL", "Full Payment"
         PARTIAL = "PARTIAL", "Partial Payment"
 
-    inventory = models.ForeignKey(Inventory,on_delete=models.PROTECT,related_name="purchase_payments",verbose_name="Inventory")
     purchase = models.ForeignKey(Purchase,on_delete=models.CASCADE,related_name="payments",verbose_name="Purchase")
-    supplier = models.ForeignKey(Supplier,on_delete=models.PROTECT,related_name="payments",verbose_name="Supplier")
     payment_date = models.DateField(verbose_name="Payment Date")
     amount_paid = models.DecimalField(max_digits=14,decimal_places=2,validators=[MinValueValidator(0.01)],verbose_name="Amount Paid")
     remaining_amount = models.DecimalField(max_digits=14,decimal_places=2,default=0,verbose_name="Remaining Amount")

@@ -3,6 +3,7 @@ from purchase.models import Purchase, PurchaseItem,PurchasePayment
 from product.models import Product
 from supplier.models import Supplier
 from inventory.models import Inventory
+from history.models import PurchaseHistory
 from django.db import transaction
 from decimal import Decimal
 from django.core.validators import MinValueValidator
@@ -23,27 +24,65 @@ class PurchaseSerializer(serializers.ModelSerializer):
     class Meta:
         model = Purchase
         fields = [
-            'id', 'supplier', 'supplier_name', 'inventory', 'inventory_name',
-            'purchase_date', 'payment_method',
-            'payment_status','subtotal', 'discount', 'total', 'items',
+            'id', 'supplier', 'supplier_name',
+            'inventory', 'inventory_name',
+            'purchase_date', 'payment_method', 'payment_status',
+            'subtotal', 'discount', 'total', 'items',
             'created_at', 'updated_at'
         ]
-        read_only_fields = ['subtotal', 'total', 'created_at', 'updated_at',
-                            'supplier_name', 'inventory_name']
+        read_only_fields = ['subtotal', 'total', 'created_at', 'updated_at', 'supplier_name', 'inventory_name']
+
+    def record_purchase_history(self, purchase, user, old_instance=None, new_instance=None, action="UPDATED_FIELDS"):
+        old_items_snapshot = [
+            {"product_id": i.product.id, "product_name": i.product.product_name, "quantity": i.quantity, "price": float(i.price)}
+            for i in old_instance.items.all()
+        ] if old_instance else []
+
+        new_items_snapshot = [
+            {"product_id": i.product.id, "product_name": i.product.product_name, "quantity": i.quantity, "price": float(i.price)}
+            for i in new_instance.items.all()
+        ] if new_instance else []
+
+        PurchaseHistory.objects.create(
+            purchase=purchase,
+            performed_by=user,
+            action=action,
+            old_supplier=old_instance.supplier_id if old_instance else None,
+            new_supplier=new_instance.supplier_id,
+            old_inventory=old_instance.inventory_id if old_instance else None,
+            new_inventory=new_instance.inventory_id,
+            old_purchase_date=old_instance.purchase_date if old_instance else None,
+            new_purchase_date=new_instance.purchase_date,
+            old_payment_method=old_instance.payment_method if old_instance else None,
+            new_payment_method=new_instance.payment_method,
+            old_payment_status=old_instance.payment_status if old_instance else None,
+            new_payment_status=new_instance.payment_status,
+            old_subtotal=old_instance.subtotal if old_instance else None,
+            new_subtotal=new_instance.subtotal,
+            old_discount=old_instance.discount if old_instance else None,
+            new_discount=new_instance.discount,
+            old_total=old_instance.total if old_instance else None,
+            new_total=new_instance.total,
+            old_items=old_items_snapshot,
+            new_items=new_items_snapshot,
+            change_description=f"Purchase {'created' if not old_instance else 'updated'}"
+        )
 
     def create(self, validated_data):
+        request = self.context.get('request')
+        user = request.user if request and request.user.is_authenticated else None
         items_data = validated_data.pop('items')
-        purchase = Purchase.objects.create(**validated_data)
 
-        subtotal = 0
         with transaction.atomic():
+            purchase = Purchase.objects.create(**validated_data)
+            subtotal = 0
+
             for item_data in items_data:
                 product = item_data['product']
                 qty = item_data['quantity']
                 price = item_data.get('price', product.product_price)
 
-                # Create purchase item
-                purchase_item = PurchaseItem.objects.create(
+                PurchaseItem.objects.create(
                     purchase=purchase,
                     product=product,
                     quantity=qty,
@@ -52,43 +91,58 @@ class PurchaseSerializer(serializers.ModelSerializer):
 
                 subtotal += qty * price
 
-                # Update stock
-                product.quantity += qty
-                product.save(update_fields=['quantity'])
-
             purchase.subtotal = subtotal
             purchase.total = subtotal - purchase.discount
             purchase.save(update_fields=['subtotal', 'total'])
 
+            self.record_purchase_history(purchase, user, old_instance=None, new_instance=purchase, action="CREATED")
+
         return purchase
 
     def update(self, instance, validated_data):
+        request = self.context.get('request')
+        user = request.user if request and request.user.is_authenticated else None
         items_data = validated_data.pop('items', None)
 
         with transaction.atomic():
-            # Update basic fields
+            old_instance = Purchase.objects.get(pk=instance.pk)
+
+            # Snapshot old items BEFORE deletion
+            old_items_snapshot = list(old_instance.items.values(
+                'product_id', 'product__product_name', 'quantity', 'price'
+            ))
+            old_items_snapshot = [
+                {
+                    "product_id": item['product_id'],
+                    "product_name": item['product__product_name'],
+                    "quantity": item['quantity'],
+                    "price": float(item['price'])
+                }
+                for item in old_items_snapshot
+            ]
+
+            # Update fields
             for attr, value in validated_data.items():
                 setattr(instance, attr, value)
 
+            # Handle items
+            new_items_snapshot = []
             if items_data is not None:
-                # Restore old stock
+                # Restore product quantities
                 for old_item in instance.items.all():
-                    product = old_item.product
-                    product.quantity -= old_item.quantity
-                    product.save(update_fields=['quantity'])
+                    old_item.product.quantity += old_item.quantity
+                    old_item.product.save(update_fields=['quantity'])
 
                 # Delete old items
                 instance.items.all().delete()
 
                 subtotal = 0
-
-                # Add new items
                 for item_data in items_data:
                     product = item_data['product']
                     qty = item_data['quantity']
                     price = item_data.get('price', product.product_price)
 
-                    purchase_item = PurchaseItem.objects.create(
+                    PurchaseItem.objects.create(
                         purchase=instance,
                         product=product,
                         quantity=qty,
@@ -97,31 +151,56 @@ class PurchaseSerializer(serializers.ModelSerializer):
 
                     subtotal += qty * price
 
-                    # Update stock
-                    product.quantity += qty
-                    product.save(update_fields=['quantity'])
+                    new_items_snapshot.append({
+                        "product_id": product.id,
+                        "product_name": product.product_name,
+                        "quantity": qty,
+                        "price": float(price)
+                    })
 
                 instance.subtotal = subtotal
                 instance.total = subtotal - instance.discount
 
             instance.save()
-            return instance
 
+            # Record history
+            PurchaseHistory.objects.create(
+                purchase=instance,
+                performed_by=user,
+                action="UPDATED_FIELDS",
+                old_supplier=old_instance.supplier_id,
+                new_supplier=instance.supplier_id,
+                old_inventory=old_instance.inventory_id,
+                new_inventory=instance.inventory_id,
+                old_purchase_date=old_instance.purchase_date,
+                new_purchase_date=instance.purchase_date,
+                old_payment_method=old_instance.payment_method,
+                new_payment_method=instance.payment_method,
+                old_payment_status=old_instance.payment_status,
+                new_payment_status=instance.payment_status,
+                old_subtotal=old_instance.subtotal,
+                new_subtotal=instance.subtotal,
+                old_discount=old_instance.discount,
+                new_discount=instance.discount,
+                old_total=old_instance.total,
+                new_total=instance.total,
+                old_items=old_items_snapshot,
+                new_items=new_items_snapshot,
+                change_description="Purchase updated with new items"
+            )
+
+        return instance
 
 
 class PurchasePaymentSerializer(serializers.ModelSerializer):
     purchase_total = serializers.DecimalField(source='purchase.total', max_digits=14, decimal_places=2, read_only=True)
-    supplier_name = serializers.CharField(source='purchase.supplier.name', read_only=True)
 
     class Meta:
         model = PurchasePayment
         fields = [
             'id',
-            'inventory',
             'purchase',
             'purchase_total',
-            'supplier',
-            'supplier_name',
             'payment_date',
             'amount_paid',
             'remaining_amount',
@@ -134,7 +213,6 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
             'remaining_amount',
             'payment_status',
             'purchase_total',
-            'supplier_name',
             'created_at',
             'updated_at',
         ]

@@ -15,7 +15,5 @@ class SaleViewSet(viewsets.ModelViewSet):
         return qs.order_by('-id')
 
 class SalePaymentViewSet(viewsets.ModelViewSet):
-    queryset = SalePayment.objects.select_related(
-        'sale', 'customer', 'inventory'
-    )
+    queryset = SalePayment.objects.select_related('sale')
     serializer_class = SalePaymentSerializer

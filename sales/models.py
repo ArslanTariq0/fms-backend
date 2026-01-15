@@ -55,9 +55,7 @@ class SalePayment(WithTimeStamps):
         FULL    = "FULL","Full Payment"
         PARTIAL = "PARTIAL","Partial Payment"
 
-    inventory = models.ForeignKey(Inventory, on_delete=models.PROTECT, related_name='sales_payments', verbose_name="Inventory")
     sale = models.ForeignKey('Sale', on_delete=models.CASCADE, related_name='payments', verbose_name="Sale")
-    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='payments', verbose_name="Customer")
     payment_date = models.DateField(verbose_name="Payment Date")
     amount_paid = models.DecimalField(max_digits=14, decimal_places=2, validators=[MinValueValidator(0.01)], verbose_name="Amount Paid")
     remaining_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0, verbose_name="Remaining Amount")
