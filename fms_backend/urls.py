@@ -24,4 +24,8 @@ urlpatterns = [
 
     #Purchase Urls
     path('api/', include('purchase.urls')),
+
+    #Sales Urls
+    path('api/', include('sales.urls')),
+
 ]
