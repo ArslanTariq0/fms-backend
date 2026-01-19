@@ -4,11 +4,19 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from sales.models import Sale,SalePayment
 from .serializers import SaleSerializer,SalePaymentSerializer
+from sales.filters import SaleApiFilter
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework.filters import OrderingFilter
 
 
 class SaleViewSet(viewsets.ModelViewSet):
     queryset = Sale.objects.select_related('customer').prefetch_related('items__product')
     serializer_class = SaleSerializer
+    filter_backends = [
+        DjangoFilterBackend,
+        OrderingFilter,
+    ]
+    filterset_class = SaleApiFilter
 
     def get_queryset(self):
         qs = super().get_queryset()
