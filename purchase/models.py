@@ -4,7 +4,6 @@ from django.core.validators import MinValueValidator
 from utils.models import WithTimeStamps
 from product.models import Product
 from supplier.models import Supplier
-from inventory.models import Inventory
 from decimal import Decimal
 
 class Purchase(WithTimeStamps):
@@ -20,7 +19,7 @@ class Purchase(WithTimeStamps):
 
 
     supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, related_name='purchases', verbose_name="Supplier")
-    inventory = models.ForeignKey(Inventory, on_delete=models.PROTECT, related_name='purchases', verbose_name="Inventory")
+    inventory = models.ForeignKey("inventory.Inventory", on_delete=models.PROTECT, related_name='purchases', verbose_name="Inventory")
     payment_method = models.CharField(max_length=20,choices=PaymentMethod.choices,default=PaymentMethod.CASH,verbose_name="Payment Method")
     payment_status = models.CharField(max_length=20,choices=PaymentStatus.choices,default=PaymentStatus.FULL,verbose_name="Payment Status")
     purchase_date = models.DateField(verbose_name="Purchase Date")

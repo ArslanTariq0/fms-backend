@@ -37,16 +37,7 @@ class ProductApiFilter(filters.FilterSet):
         lookup_expr='lte'
     )
 
-    # QUANTITY FILTERS
-    min_quantity = filters.NumberFilter(
-        field_name='quantity',
-        lookup_expr='gte'
-    )
-    max_quantity = filters.NumberFilter(
-        field_name='quantity',
-        lookup_expr='lte'
-    )
-
+    
     # ADVANCED SEARCH
     search = django_filters.CharFilter(
         method='filter_by_search',
