@@ -24,6 +24,10 @@ class Product(WithTimeStamps):
     unit_of_measure = models.CharField(max_length=20,choices=UnitOfMeasureChoices.choices)
     product_price = models.DecimalField(max_digits=12,decimal_places=5)
     is_active = models.BooleanField(default=True)
+    quantity = models.IntegerField(
+        default=0,
+        help_text="Total quantity of this product across all inventories"
+    )
 
 
     class Meta:

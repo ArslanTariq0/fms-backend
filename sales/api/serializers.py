@@ -6,7 +6,7 @@ from customer.models import Customer
 from django.db import transaction
 from decimal import Decimal
 from history.models import SaleHistory
-from inventory.models import InventoryLedger
+from inventory.models import Ledger
 
 class SaleItemSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.product_name', read_only=True)
@@ -21,6 +21,8 @@ class SaleItemSerializer(serializers.ModelSerializer):
             'price',
             ]
         
+
+
 class SaleSerializer(serializers.ModelSerializer):
     items = SaleItemSerializer(many=True)
     customer_name = serializers.CharField(source='customer.name', read_only=True)
@@ -45,43 +47,46 @@ class SaleSerializer(serializers.ModelSerializer):
         ]
 
     # ==============================
-    # FIFO STOCK CONSUMPTION
+    # FIFO CONSUMPTION (FROM PURCHASE LEDGER)
     # ==============================
-    def consume_fifo_stock(self, product, sale, quantity):
-        remaining_qty = quantity
+    def consume_fifo(self, product, inventory, sale, qty):
+        remaining = qty
         total_cost = Decimal("0")
 
-        batches = InventoryLedger.objects.select_for_update().filter(
-            product=product,
-            transaction_type=InventoryLedger.TransactionType.PURCHASE,
-            remaining_quantity__gt=0
-        ).order_by('id')
+        batches = (
+            Ledger.objects
+            .select_for_update()
+            .filter(
+                product=product,
+                inventory=inventory,
+                quantity__gt=0,  # PURCHASE only
+                remaining_quantity__gt=0
+            )
+            .order_by('id')
+        )
 
         for batch in batches:
-            if remaining_qty <= 0:
+            if remaining <= 0:
                 break
 
-            consume_qty = min(batch.remaining_quantity, remaining_qty)
-
-            # Reduce purchase batch
-            batch.remaining_quantity -= consume_qty
+            take = min(batch.remaining_quantity, remaining)
+            batch.remaining_quantity -= take
             batch.save(update_fields=['remaining_quantity'])
 
-            # Record SALE ledger
-            InventoryLedger.objects.create(
+            Ledger.objects.create(
+                inventory=inventory,
                 product=product,
                 sale=sale,
-                transaction_type=InventoryLedger.TransactionType.SALE,
-                quantity=-consume_qty,
+                quantity=-take,  # SALE
                 unit_price=batch.unit_price,
-                total_price=consume_qty * batch.unit_price,
+                total_price=take * batch.unit_price,
                 remaining_quantity=0
             )
 
-            total_cost += consume_qty * batch.unit_price
-            remaining_qty -= consume_qty
+            total_cost += take * batch.unit_price
+            remaining -= take
 
-        if remaining_qty > 0:
+        if remaining > 0:
             raise serializers.ValidationError(
                 f"Insufficient stock for {product.product_name}"
             )
@@ -89,43 +94,73 @@ class SaleSerializer(serializers.ModelSerializer):
         return total_cost
 
     # ==============================
+    # RESTORE FIFO (ON UPDATE)
+    # ==============================
+    def restore_fifo(self, sale):
+        sale_ledgers = Ledger.objects.filter(sale=sale)
+
+        for entry in sale_ledgers:
+            qty_to_restore = abs(entry.quantity)
+
+            batches = (
+                Ledger.objects
+                .filter(
+                    product=entry.product,
+                    inventory=entry.inventory,
+                    quantity__gt=0
+                )
+                .order_by('-id')  # LIFO restore
+            )
+
+            for batch in batches:
+                if qty_to_restore <= 0:
+                    break
+                batch.remaining_quantity += qty_to_restore
+                batch.save(update_fields=['remaining_quantity'])
+                qty_to_restore = 0
+
+        sale_ledgers.delete()
+
+    # ==============================
+    # SERIALIZE ITEMS (dicts only)
+    # ==============================
+    def serialize_items(self, items):
+        serialized = []
+        for i in items:
+            serialized.append({
+                "product_id": i.get('product_id'),
+                "product_name": i.get('product__product_name') or i.get('product_name'),
+                "quantity": i.get('quantity'),
+                "price": float(i.get('price', 0))
+            })
+        return serialized
+
+    # ==============================
     # HISTORY RECORDING
     # ==============================
-    def record_history(self, sale, user, old_items=None, new_instance=None, action="CREATED", old_instance=None):
-        # Fetch new items fresh from DB to avoid cached related manager issues
-        new_items_qs = SaleItem.objects.filter(sale=new_instance).select_related('product')
-        new_items = [
-            {
-                "product_id": i.product.id,
-                "product_name": i.product.product_name,
-                "quantity": i.quantity,
-                "price": float(i.price)
-            }
-            for i in new_items_qs
-        ] if new_instance else None
-
+    def record_history(self, sale, user, old_items, new_items, action, old_instance):
         SaleHistory.objects.create(
             sale=sale,
             performed_by=user,
             action=action,
             old_customer=old_instance.customer_id if old_instance else None,
-            new_customer=new_instance.customer_id,
+            new_customer=sale.customer_id,
             old_inventory=old_instance.inventory_id if old_instance else None,
-            new_inventory=new_instance.inventory_id,
+            new_inventory=sale.inventory_id,
             old_sale_date=old_instance.sale_date if old_instance else None,
-            new_sale_date=new_instance.sale_date,
+            new_sale_date=sale.sale_date,
             old_payment_method=old_instance.payment_method if old_instance else None,
-            new_payment_method=new_instance.payment_method,
+            new_payment_method=sale.payment_method,
             old_payment_status=old_instance.payment_status if old_instance else None,
-            new_payment_status=new_instance.payment_status,
-            old_subtotal=old_instance.subtotal if old_instance else None,
-            new_subtotal=new_instance.subtotal,
-            old_discount=old_instance.discount if old_instance else None,
-            new_discount=new_instance.discount,
-            old_total=old_instance.total if old_instance else None,
-            new_total=new_instance.total,
-            old_items=old_items,
-            new_items=new_items,
+            new_payment_status=sale.payment_status,
+            old_subtotal=float(old_instance.subtotal) if old_instance else None,
+            new_subtotal=float(sale.subtotal),
+            old_discount=float(old_instance.discount) if old_instance else None,
+            new_discount=float(sale.discount),
+            old_total=float(old_instance.total) if old_instance else None,
+            new_total=float(sale.total),
+            old_items=self.serialize_items(old_items) if old_items else None,
+            new_items=self.serialize_items(new_items) if new_items else None,
             change_description=f"Sale {action.lower()}"
         )
 
@@ -145,29 +180,33 @@ class SaleSerializer(serializers.ModelSerializer):
                 product = item['product']
                 qty = item['quantity']
 
-                # FIFO consumption
-                item_cost = self.consume_fifo_stock(product=product, sale=sale, quantity=qty)
+                cost = self.consume_fifo(
+                    product=product,
+                    inventory=sale.inventory,
+                    sale=sale,
+                    qty=qty
+                )
 
                 SaleItem.objects.create(
                     sale=sale,
                     product=product,
                     quantity=qty,
-                    price=item_cost / qty
+                    price=cost / qty
                 )
 
-                subtotal += item_cost
+                subtotal += cost
 
             sale.subtotal = subtotal
             sale.total = subtotal - sale.discount
             sale.save(update_fields=['subtotal', 'total'])
 
-            # History
             self.record_history(
                 sale=sale,
                 user=user,
                 old_items=None,
-                new_instance=sale,
-                action="CREATED"
+                new_items=list(sale.items.values()),
+                action="CREATED",
+                old_instance=None
             )
 
         return sale
@@ -178,73 +217,65 @@ class SaleSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         request = self.context.get('request')
         user = request.user if request and request.user.is_authenticated else None
-        items_data = validated_data.pop('items', None)
+        items_data = validated_data.pop('items')
 
         with transaction.atomic():
-            # 1️⃣ Snapshot old sale items from DB BEFORE any deletion
-            old_items_snapshot = list(
-                SaleItem.objects.filter(sale=instance)
-                .select_related('product')
-                .values('product_id', 'product__product_name', 'quantity', 'price')
-            )
-            old_items_snapshot = [
-                {
-                    "product_id": item['product_id'],
-                    "product_name": item['product__product_name'],
-                    "quantity": item['quantity'],
-                    "price": float(item['price'])
-                }
-                for item in old_items_snapshot
-            ]
-
             old_instance = Sale.objects.get(pk=instance.pk)
+            old_items = list(
+                instance.items.select_related('product').values(
+                    'product_id', 'product__product_name', 'quantity', 'price'
+                )
+            )
 
-            # 2️⃣ Update simple fields
+            # Restore stock from previous sale
+            self.restore_fifo(instance)
+
+            # Delete old items
+            instance.items.all().delete()
+
+            # Update sale fields
             for attr, value in validated_data.items():
                 setattr(instance, attr, value)
 
-            if items_data is not None:
-                # 3️⃣ Delete old sale items and ledger entries
-                InventoryLedger.objects.filter(
+            subtotal = Decimal("0")
+
+            # Re-apply FIFO for new items
+            for item in items_data:
+                product = item['product']
+                qty = item['quantity']
+
+                cost = self.consume_fifo(
+                    product=product,
+                    inventory=instance.inventory,
                     sale=instance,
-                    transaction_type=InventoryLedger.TransactionType.SALE
-                ).delete()
-                SaleItem.objects.filter(sale=instance).delete()
+                    qty=qty
+                )
 
-                subtotal = Decimal("0")
+                SaleItem.objects.create(
+                    sale=instance,
+                    product=product,
+                    quantity=qty,
+                    price=cost / qty
+                )
 
-                # 4️⃣ Create new sale items with FIFO consumption
-                for item in items_data:
-                    product = item['product']
-                    qty = item['quantity']
+                subtotal += cost
 
-                    item_cost = self.consume_fifo_stock(product=product, sale=instance, quantity=qty)
-
-                    SaleItem.objects.create(
-                        sale=instance,
-                        product=product,
-                        quantity=qty,
-                        price=item_cost / qty
-                    )
-
-                    subtotal += item_cost
-
-                instance.subtotal = subtotal
-                instance.total = subtotal - instance.discount
-
+            instance.subtotal = subtotal
+            instance.total = subtotal - instance.discount
             instance.save()
 
-            # 5️⃣ Record history
+            # Record history
             self.record_history(
                 sale=instance,
                 user=user,
-                old_items=old_items_snapshot,
-                new_instance=instance,
+                old_items=old_items,
+                new_items=list(instance.items.values()),
                 action="UPDATED",
                 old_instance=old_instance
             )
 
         return instance
+
 
 
 class SalePaymentSerializer(serializers.ModelSerializer):

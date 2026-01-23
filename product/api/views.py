@@ -2,7 +2,7 @@
 from rest_framework import viewsets
 from utils.pagination import NormalPagination
 from product.models import Product
-from .serializers import ProductSerializer
+from .serializers import ProductSerializer,ProductInfoSerializer
 from product.filters import ProductApiFilter
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter
@@ -19,4 +19,6 @@ class ProductModelViewSet(viewsets.ModelViewSet):
     filterset_class = ProductApiFilter
     serializer_class = ProductSerializer
 
-    
+class ProductInfoViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Product.objects.all()
+    serializer_class = ProductInfoSerializer
