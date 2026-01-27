@@ -17,12 +17,26 @@ class ProductInfoSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Product
-        fields = ['id', 'product_name', 'product_category', 'unit_of_measure', 'product_price', 'inventories']
+        fields = [
+            'id',
+            'product_name',
+            'product_category',
+            'unit_of_measure',
+            'product_price',
+            'inventories'
+        ]
 
     def get_inventories(self, obj):
+        request = self.context.get('request')
+        inventory_id = request.query_params.get('inventory') if request else None
+
+        ledger_qs = Ledger.objects.filter(product=obj)
+
+        if inventory_id:
+            ledger_qs = ledger_qs.filter(inventory_id=inventory_id)
+
         ledger_data = (
-            Ledger.objects
-            .filter(product=obj)
+            ledger_qs
             .values('inventory__id', 'inventory__inventory_name')
             .annotate(total_quantity=Sum('remaining_quantity'))
         )
