@@ -1,0 +1,80 @@
+from django_filters import rest_framework as filters
+from django.db.models import Q, Count
+from django.utils import timezone
+import django_filters
+from sales.models import Sale
+from datetime import timedelta,datetime
+
+class SaleApiFilter(filters.FilterSet):
+
+    #BASIC FK FILTERS
+    customer = filters.NumberFilter(field_name='customer_id')
+    inventory = filters.NumberFilter(field_name='inventory_id')
+
+    #PAYMENT FILTERS
+    payment_method = filters.CharFilter(field_name='payment_method',lookup_expr='exact')
+    payment_status = filters.CharFilter(field_name='payment_status',lookup_expr='exact')
+
+    #DATE FILTERS
+    sale_date = filters.DateFilter(field_name='created_at', lookup_expr='date', label="Exact Created Date")
+    sale_date_from = filters.DateFilter(field_name='created_at', lookup_expr='date__gte', label="Created From")  
+    sale_date_to = filters.DateFilter(field_name='created_at', lookup_expr='date__lte', label="Created To")     
+    today = django_filters.BooleanFilter(method='filter_today',label='Today Sales')
+    this_week = django_filters.BooleanFilter(method='filter_this_week',label='This Week Sales')
+    this_month = django_filters.BooleanFilter(method='filter_this_month',label='This Month Sales')
+
+    #AMOUNT FILTERS
+    min_total = filters.NumberFilter(field_name='total',lookup_expr='gte')
+    max_total = filters.NumberFilter(field_name='total',lookup_expr='lte')
+    min_subtotal = filters.NumberFilter(field_name='subtotal',lookup_expr='gte')
+    max_subtotal = filters.NumberFilter(field_name='subtotal',lookup_expr='lte')
+
+    #GLOBAL SEARCH
+    search = django_filters.CharFilter(
+        method='filter_by_search',
+        label='Search (customer / inventory)'
+    )
+
+    def _is_true(self, value):
+        return str(value).lower() in ['true', '1', 'yes']
+
+    def filter_today(self, queryset, name, value):
+        if not self._is_true(value):
+            return queryset
+
+        today = timezone.now().date()
+        return queryset.filter(
+            created_at__date=today
+        )
+
+    def filter_this_week(self, queryset, name, value):
+        if not self._is_true(value):
+            return queryset
+
+        today = timezone.now().date()
+        start_week = today - timedelta(days=today.weekday())  # Monday
+        end_week = start_week + timedelta(days=6)  # Sunday
+        return queryset.filter(
+            created_at__date__range=(start_week, end_week)
+        )
+
+    def filter_this_month(self, queryset, name, value):
+        if not self._is_true(value):
+            return queryset
+
+        today = timezone.now().date()
+        return queryset.filter(
+            created_at__year=today.year,
+            created_at__month=today.month
+        )
+    def filter_by_search(self, queryset, name, value):
+        if not value:
+            return queryset
+        return queryset.filter(
+            Q(customer__name__icontains=value) |
+            Q(inventory__inventory_name__icontains=value)
+        ).distinct()
+
+    class Meta:
+        model = Sale
+        fields = ['customer','inventory','payment_method','payment_status', 'sale_date', 'sale_date_from', 'sale_date_to','today', 'this_week', 'this_month',]

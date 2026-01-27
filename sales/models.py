@@ -3,7 +3,6 @@ from django.core.validators import MinValueValidator
 from utils.models import WithTimeStamps
 from product.models import Product
 from customer.models import Customer 
-from inventory.models import Inventory
 from decimal import Decimal
 
 class Sale(WithTimeStamps):
@@ -17,7 +16,7 @@ class Sale(WithTimeStamps):
         PARTIAL = "PARTIAL","Partial Payment"
 
     customer = models.ForeignKey(Customer,on_delete=models.PROTECT,related_name='sales',verbose_name="Customer")
-    inventory = models.ForeignKey(Inventory, on_delete=models.PROTECT, related_name='sales', verbose_name="Inventory")
+    inventory = models.ForeignKey("inventory.Inventory",on_delete=models.PROTECT,related_name="sales",verbose_name="Inventory")
     sale_date = models.DateField(verbose_name="Sale Date")
     payment_method = models.CharField(max_length=20,choices=PaymentMethod.choices,default=PaymentMethod.CASH,verbose_name="Payment Method")
     payment_status = models.CharField(max_length=20,choices=PaymentStatus.choices,default=PaymentStatus.FULL,verbose_name="Payment Status")
@@ -55,9 +54,7 @@ class SalePayment(WithTimeStamps):
         FULL    = "FULL","Full Payment"
         PARTIAL = "PARTIAL","Partial Payment"
 
-    inventory = models.ForeignKey(Inventory, on_delete=models.PROTECT, related_name='sales_payments', verbose_name="Inventory")
     sale = models.ForeignKey('Sale', on_delete=models.CASCADE, related_name='payments', verbose_name="Sale")
-    customer = models.ForeignKey(Customer, on_delete=models.PROTECT, related_name='payments', verbose_name="Customer")
     payment_date = models.DateField(verbose_name="Payment Date")
     amount_paid = models.DecimalField(max_digits=14, decimal_places=2, validators=[MinValueValidator(0.01)], verbose_name="Amount Paid")
     remaining_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0, verbose_name="Remaining Amount")
