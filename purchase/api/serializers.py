@@ -18,9 +18,7 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
 
 
 
-    # ==============================
-    # HISTORY RECORDING
-    # ==============================
+
 class PurchaseSerializer(serializers.ModelSerializer):
     items = PurchaseItemSerializer(many=True)
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
@@ -310,3 +308,30 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
         purchase.save(update_fields=['payment_status', 'payment_method'])
 
         return instance
+
+class PurchaseDetailSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
+    inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
+
+    items = PurchaseItemSerializer(many=True, read_only=True)
+    payments = PurchasePaymentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Purchase
+        fields = [
+            'id',
+            'supplier',
+            'supplier_name',
+            'inventory',
+            'inventory_name',
+            'purchase_date',
+            'payment_method',
+            'payment_status',
+            'subtotal',
+            'discount',
+            'total',
+            'items',
+            'payments',
+            'created_at',
+            'updated_at'
+        ]

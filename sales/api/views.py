@@ -3,7 +3,7 @@ from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from sales.models import Sale,SalePayment
-from .serializers import SaleSerializer,SalePaymentSerializer
+from .serializers import SaleSerializer,SalePaymentSerializer,SaleDetailSerializer
 from sales.filters import SaleApiFilter
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter
@@ -25,3 +25,7 @@ class SaleViewSet(viewsets.ModelViewSet):
 class SalePaymentViewSet(viewsets.ModelViewSet):
     queryset = SalePayment.objects.select_related('sale')
     serializer_class = SalePaymentSerializer
+    
+class SaleDetailViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Sale.objects.all()
+    serializer_class = SaleDetailSerializer
