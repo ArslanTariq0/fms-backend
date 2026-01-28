@@ -18,6 +18,7 @@ class Purchase(WithTimeStamps):
     class PaymentStatus(models.TextChoices):
         FULL    = "FULL","Full Payment"
         PARTIAL = "PARTIAL","Partial Payment"
+        PENDING = "PENDING","Pending Payment"
 
 
     supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, related_name='purchases', verbose_name="Supplier")
@@ -77,6 +78,12 @@ class PurchasePayment(WithTimeStamps):
         verbose_name = "Purchase Payment"
         verbose_name_plural = "Purchase Payments"
         ordering = ['-id']
-
-
+    def clean(self):
+        if self.purchase.payment_status == Purchase.PaymentStatus.PENDING:
+            raise ValidationError(
+                "Cannot create payment because this purchase is marked as pending."
+            )
+    def save(self, *args, **kwargs):
+        self.full_clean()   # 🔥 THIS is what you were missing
+        super().save(*args, **kwargs)
     

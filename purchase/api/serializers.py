@@ -68,10 +68,10 @@ class PurchaseSerializer(serializers.ModelSerializer):
             purchase=purchase,
             performed_by=user,
             action=action,
-            old_supplier=old_instance.supplier_id if old_instance else None,
-            new_supplier=new_instance.supplier_id,
-            old_inventory=old_instance.inventory_id if old_instance else None,
-            new_inventory=new_instance.inventory_id,
+            old_supplier=old_instance.supplier.id if old_instance else None,
+            new_supplier=new_instance.supplier.id,
+            old_inventory=old_instance.inventory.id if old_instance else None,
+            new_inventory=new_instance.inventory.id,
             old_purchase_date=old_instance.purchase_date if old_instance else None,
             new_purchase_date=new_instance.purchase_date,
             old_payment_method=old_instance.payment_method if old_instance else None,
@@ -248,12 +248,18 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, attrs):
-        # Handle PATCH safely
+        # Handle POST + PATCH safely
         purchase = attrs.get('purchase') or getattr(self.instance, 'purchase', None)
         amount_paid = attrs.get('amount_paid') or getattr(self.instance, 'amount_paid', None)
 
         if not purchase:
             raise serializers.ValidationError("Purchase is required.")
+
+        # 🚫 BLOCK payments if purchase is PENDING
+        if purchase.payment_status == Purchase.PaymentStatus.PENDING:
+            raise serializers.ValidationError(
+                "Payments are not allowed because this purchase is in PENDING status."
+            )
 
         already_paid = sum(
             p.amount_paid for p in purchase.payments.all()
@@ -261,10 +267,11 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
         )
 
         if amount_paid is not None and amount_paid > (purchase.total - already_paid):
-            raise serializers.ValidationError("Paid amount exceeds remaining purchase balance.")
+            raise serializers.ValidationError(
+                "Paid amount exceeds remaining purchase balance."
+            )
 
         return attrs
-
     def create(self, validated_data):
         purchase = validated_data['purchase']
         amount_paid = validated_data['amount_paid']
