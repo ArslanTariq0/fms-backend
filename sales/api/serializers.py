@@ -143,10 +143,10 @@ class SaleSerializer(serializers.ModelSerializer):
             sale=sale,
             performed_by=user,
             action=action,
-            old_customer=old_instance.customer_id if old_instance else None,
-            new_customer=sale.customer_id,
-            old_inventory=old_instance.inventory_id if old_instance else None,
-            new_inventory=sale.inventory_id,
+            old_customer=old_instance.customer.id if old_instance else None,
+            new_customer=sale.customer.id,
+            old_inventory=old_instance.inventory.id if old_instance else None,
+            new_inventory=sale.inventory.id,
             old_sale_date=old_instance.sale_date if old_instance else None,
             new_sale_date=sale.sale_date,
             old_payment_method=old_instance.payment_method if old_instance else None,
@@ -304,14 +304,20 @@ class SalePaymentSerializer(serializers.ModelSerializer):
         ]
 
     def validate(self, attrs):
-        # Use `attrs.get()` and fallback to `instance` for PATCH
+        # Handle POST + PATCH safely
         sale = attrs.get('sale') or getattr(self.instance, 'sale', None)
         amount_paid = attrs.get('amount_paid') or getattr(self.instance, 'amount_paid', None)
 
         if not sale:
             raise serializers.ValidationError("Sale is required.")
 
-        # Total already paid excluding current payment if updating
+        # 🚫 BLOCK payments if sale is PENDING
+        if sale.payment_status == Sale.PaymentStatus.PENDING:
+            raise serializers.ValidationError(
+                "Payments are not allowed because this sale is in PENDING status."
+            )
+
+        # Total already paid (exclude current instance on PATCH)
         already_paid = sum(
             p.amount_paid for p in sale.payments.all()
             if not self.instance or p.id != self.instance.id

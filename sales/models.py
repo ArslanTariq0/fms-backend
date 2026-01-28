@@ -1,4 +1,5 @@
 from django.db import models
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from utils.models import WithTimeStamps
 from product.models import Product
@@ -53,6 +54,7 @@ class SalePayment(WithTimeStamps):
     class PaymentStatus(models.TextChoices):
         FULL    = "FULL","Full Payment"
         PARTIAL = "PARTIAL","Partial Payment"
+        PENDING = "PENDING","Pending Payment"
 
     sale = models.ForeignKey('Sale', on_delete=models.CASCADE, related_name='payments', verbose_name="Sale")
     payment_date = models.DateField(verbose_name="Payment Date")
@@ -66,4 +68,11 @@ class SalePayment(WithTimeStamps):
         verbose_name_plural = "Sale Payments"
         ordering = ['-id']
 
-  
+    def clean(self):
+        if self.sale.payment_status == Sale.PaymentStatus.PENDING:
+            raise ValidationError(
+                "Cannot create payment because this sale is marked as pending."
+            )
+    def save(self, *args, **kwargs):
+        self.full_clean()
+        super().save(*args, **kwargs)
