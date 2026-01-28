@@ -64,3 +64,15 @@ class ProductApiFilter(filters.FilterSet):
             'is_active',
             'product_name',
         ]
+
+class ProductInfoFilter(django_filters.FilterSet):
+    product = django_filters.NumberFilter(field_name='id')
+    inventory = django_filters.NumberFilter(method='filter_inventory')
+
+    class Meta:
+        model = Product
+        fields = ['product', 'inventory']
+
+    def filter_inventory(self, queryset, name, value):
+        # Just limit products; quantity logic stays in serializer
+        return queryset

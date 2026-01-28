@@ -6,6 +6,7 @@ from inventory.models import Inventory,Ledger
 from history.models import PurchaseHistory
 from django.db import transaction
 from decimal import Decimal
+from django.db.models import F
 from django.core.validators import MinValueValidator
 
 class PurchaseItemSerializer(serializers.ModelSerializer):
@@ -16,32 +17,8 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
         fields = ['id', 'product', 'product_name', 'quantity', 'price']
 
 
-class PurchaseSerializer(serializers.ModelSerializer):
-    items = PurchaseItemSerializer(many=True)
-    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
-    inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
 
-    class Meta:
-        model = Purchase
-        fields = [
-            'id',
-            'supplier', 'supplier_name',
-            'inventory', 'inventory_name',
-            'purchase_date',
-            'payment_method', 'payment_status',
-            'subtotal', 'discount', 'total',
-            'items',
-            'created_at', 'updated_at'
-        ]
-        read_only_fields = [
-            'subtotal', 'total',
-            'supplier_name', 'inventory_name',
-            'created_at', 'updated_at'
-        ]
 
-    # ==============================
-    # HISTORY RECORDING
-    # ==============================
 class PurchaseSerializer(serializers.ModelSerializer):
     items = PurchaseItemSerializer(many=True)
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
@@ -172,10 +149,9 @@ class PurchaseSerializer(serializers.ModelSerializer):
         user = request.user if request and request.user.is_authenticated else None
         items_data = validated_data.pop('items', None)
 
-        # ❌ Block update if stock already sold
         if Ledger.objects.filter(
             purchase=instance,
-            sale__isnull=False
+            remaining_quantity__lt=F('quantity')
         ).exists():
             raise serializers.ValidationError(
                 "Cannot update purchase because stock from this purchase has already been sold."
@@ -332,3 +308,30 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
         purchase.save(update_fields=['payment_status', 'payment_method'])
 
         return instance
+
+class PurchaseDetailSerializer(serializers.ModelSerializer):
+    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
+    inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
+
+    items = PurchaseItemSerializer(many=True, read_only=True)
+    payments = PurchasePaymentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Purchase
+        fields = [
+            'id',
+            'supplier',
+            'supplier_name',
+            'inventory',
+            'inventory_name',
+            'purchase_date',
+            'payment_method',
+            'payment_status',
+            'subtotal',
+            'discount',
+            'total',
+            'items',
+            'payments',
+            'created_at',
+            'updated_at'
+        ]

@@ -5,7 +5,9 @@ from utils.models import WithTimeStamps
 from product.models import Product
 from supplier.models import Supplier
 from decimal import Decimal
-
+from inventory.models import  Ledger
+from django.core.exceptions import ValidationError
+from django.db.models import F
 class Purchase(WithTimeStamps):
 
     class PaymentMethod(models.TextChoices):
@@ -27,6 +29,14 @@ class Purchase(WithTimeStamps):
     discount = models.DecimalField(max_digits=14, decimal_places=2, default=0, verbose_name="Discount Amount")
     total = models.DecimalField(max_digits=14, decimal_places=2, default=0, verbose_name="Total Amount (after discount)")
     
+    def clean(self):
+            if self.pk and Ledger.objects.filter(
+                purchase=self,
+                remaining_quantity__lt=F('quantity')
+            ).exists():
+                raise ValidationError(
+                    "This purchase cannot be modified because items from it have already been sold."
+                )
     class Meta:
         verbose_name = "Purchase"
         verbose_name_plural = "Purchases"

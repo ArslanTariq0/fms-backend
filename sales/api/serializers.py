@@ -368,3 +368,30 @@ class SalePaymentSerializer(serializers.ModelSerializer):
         sale.save(update_fields=['payment_status', 'payment_method'])
 
         return instance
+
+class SaleDetailSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(source='customer.name', read_only=True)
+    inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
+
+    items = SaleItemSerializer(many=True, read_only=True)
+    payments = SalePaymentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Sale
+        fields = [
+            'id',
+            'customer',
+            'customer_name',
+            'inventory',
+            'inventory_name',
+            'sale_date',
+            'payment_method',
+            'payment_status',
+            'subtotal',
+            'discount',
+            'total',
+            'items',
+            'payments',
+            'created_at',
+            'updated_at'
+        ]

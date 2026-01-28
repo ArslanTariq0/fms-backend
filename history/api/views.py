@@ -1,11 +1,13 @@
 from rest_framework import viewsets
 from history.models import SaleHistory,PurchaseHistory
 from history.api.serializers import SaleHistorySerializer,PurchaseHistorySerializer
-
+from history.filters import SaleHistoryFilter, PurchaseHistoryFilter
+from django_filters.rest_framework import DjangoFilterBackend
 class SaleHistoryViewSet(viewsets.ReadOnlyModelViewSet):
     
     serializer_class = SaleHistorySerializer
-    
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = SaleHistoryFilter
 
     def get_queryset(self):
         queryset = SaleHistory.objects.all().order_by('-created_at')
@@ -16,7 +18,8 @@ class SaleHistoryViewSet(viewsets.ReadOnlyModelViewSet):
 
 class PurchaseHistoryViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = PurchaseHistorySerializer
- 
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = PurchaseHistoryFilter
     def get_queryset(self):
         queryset = PurchaseHistory.objects.all().order_by('-created_at')
         purchase_id = self.request.query_params.get('purchase_id')
