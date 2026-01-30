@@ -6,8 +6,8 @@ from customer.api.serializers import CustomerSerializer
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter
 from customer.filters import CustomerApiFilter
-
-
+from rest_framework.viewsets import ReadOnlyModelViewSet
+from customer.api.serializers import CustomerDetailSerializer
 
 class CustomerModelViewSet(viewsets.ModelViewSet):
     
@@ -18,3 +18,7 @@ class CustomerModelViewSet(viewsets.ModelViewSet):
     ]
     filterset_class = CustomerApiFilter
     serializer_class = CustomerSerializer
+
+class CustomerdetailViewSet(ReadOnlyModelViewSet):
+    queryset = Customer.objects.all()
+    serializer_class = CustomerDetailSerializer

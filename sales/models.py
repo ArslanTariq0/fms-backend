@@ -15,6 +15,7 @@ class Sale(WithTimeStamps):
     class PaymentStatus(models.TextChoices):
         FULL    = "FULL","Full Payment"
         PARTIAL = "PARTIAL","Partial Payment"
+        PENDING = "PENDING","Pending Payment"
 
     customer = models.ForeignKey(Customer,on_delete=models.PROTECT,related_name='sales',verbose_name="Customer")
     inventory = models.ForeignKey("inventory.Inventory",on_delete=models.PROTECT,related_name="sales",verbose_name="Inventory")
@@ -54,7 +55,7 @@ class SalePayment(WithTimeStamps):
     class PaymentStatus(models.TextChoices):
         FULL    = "FULL","Full Payment"
         PARTIAL = "PARTIAL","Partial Payment"
-        PENDING = "PENDING","Pending Payment"
+        
 
     sale = models.ForeignKey('Sale', on_delete=models.CASCADE, related_name='payments', verbose_name="Sale")
     payment_date = models.DateField(verbose_name="Payment Date")
