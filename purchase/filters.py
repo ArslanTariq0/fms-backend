@@ -14,9 +14,23 @@ class PurchaseApiFilter(filters.FilterSet):
     payment_status = filters.CharFilter(field_name='payment_status', lookup_expr='exact')
 
     # --- DATE FILTERS (use created_at internally) ---
-    purchase_date = filters.DateFilter(field_name='created_at', lookup_expr='date', label="Exact Created Date")
-    purchase_date_from = filters.DateFilter(field_name='created_at', lookup_expr='date__gte', label="Created From")
-    purchase_date_to = filters.DateFilter(field_name='created_at', lookup_expr='date__lte', label="Created To")
+    
+    purchase_date = filters.DateFilter(
+        field_name='purchase_date',
+        lookup_expr='exact',
+        label="Exact Purchase Date"
+    )
+    purchase_date_from = filters.DateFilter(
+        field_name='purchase_date',
+        lookup_expr='gte',
+        label="Purchase Date From"
+    )
+    purchase_date_to = filters.DateFilter(
+        field_name='purchase_date',
+        lookup_expr='lte',
+        label="Purchase Date To"
+    )
+
     today = filters.BooleanFilter(method='filter_today', label="Today Purchases")
     this_week = filters.BooleanFilter(method='filter_this_week', label="This Week Purchases")
     this_month = filters.BooleanFilter(method='filter_this_month', label="This Month Purchases")

@@ -400,7 +400,7 @@ class SaleDetailSerializer(serializers.ModelSerializer):
             'discount',
             'total',
             'items',
-            'reaming_amount',  # ✅ added BEFORE payments (as you showed)
+            'remaining_amount',  # ✅ added BEFORE payments (as you showed)
             'payments',
             'created_at',
             'updated_at'
@@ -411,6 +411,4 @@ class SaleDetailSerializer(serializers.ModelSerializer):
         if last_payment:
             return [last_payment.remaining_amount]
 
-        # Optional behavior if NO payments exist:
-        # return [obj.total]
         return []

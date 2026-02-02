@@ -338,7 +338,7 @@ class PurchaseDetailSerializer(serializers.ModelSerializer):
             'discount',
             'total',
             'items',
-            'reaming_amount',  # ✅ SAME POSITION AS SALE
+            'remaining_amount',  # ✅ SAME POSITION AS SALE
             'payments',
             'created_at',
             'updated_at'
