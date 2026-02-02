@@ -321,7 +321,7 @@ class PurchaseDetailSerializer(serializers.ModelSerializer):
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
     items = PurchaseItemSerializer(many=True, read_only=True)
     payments = PurchasePaymentSerializer(many=True, read_only=True)
-    reaming_amount = serializers.SerializerMethodField()
+    remaining_amount = serializers.SerializerMethodField()
 
     class Meta:
         model = Purchase
@@ -344,12 +344,10 @@ class PurchaseDetailSerializer(serializers.ModelSerializer):
             'updated_at'
         ]
 
-    def get_reaming_amount(self, obj):
+    def get_remaining_amount(self, obj):
         last_payment = obj.payments.order_by('-created_at').first()
 
         if last_payment:
-            return [last_payment.remaining_amount]
+            return last_payment.remaining_amount
 
-        # Optional: if no payment yet
-        # return [obj.total]
-        return []
+        return 0
