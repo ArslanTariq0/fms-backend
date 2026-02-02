@@ -31,5 +31,6 @@ urlpatterns = [
 
     #History Urls
     path('api/', include('history.urls')),
+    path('api/', include('dashboard.urls'))
 
 ]

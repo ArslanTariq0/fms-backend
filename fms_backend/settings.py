@@ -47,6 +47,7 @@ INSTALLED_APPS = [
     "sales",
     "users",
     "history",
+    "dashboard",
 ]
 
 # --------------------------------------------------
