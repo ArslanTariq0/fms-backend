@@ -16,9 +16,21 @@ class SaleApiFilter(filters.FilterSet):
     payment_status = filters.CharFilter(field_name='payment_status',lookup_expr='exact')
 
     #DATE FILTERS
-    sale_date = filters.DateFilter(field_name='created_at', lookup_expr='date', label="Exact Created Date")
-    sale_date_from = filters.DateFilter(field_name='created_at', lookup_expr='date__gte', label="Created From")  
-    sale_date_to = filters.DateFilter(field_name='created_at', lookup_expr='date__lte', label="Created To")     
+    sale_date = filters.DateFilter(
+        field_name='sale_date',
+        lookup_expr='exact',
+        label="Exact Sale Date"
+    )
+    sale_date_from = filters.DateFilter(
+        field_name='sale_date',
+        lookup_expr='gte',
+        label="Sale Date From"
+    )
+    sale_date_to = filters.DateFilter(
+        field_name='sale_date',
+        lookup_expr='lte',
+        label="Sale Date To"
+    )    
     today = django_filters.BooleanFilter(method='filter_today',label='Today Sales')
     this_week = django_filters.BooleanFilter(method='filter_this_week',label='This Week Sales')
     this_month = django_filters.BooleanFilter(method='filter_this_month',label='This Month Sales')
