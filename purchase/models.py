@@ -10,11 +10,6 @@ from django.core.exceptions import ValidationError
 from django.db.models import F
 class Purchase(WithTimeStamps):
 
-    class PaymentMethod(models.TextChoices):
-        CASH       = "CASH","Cash"
-        CHEQUE     = "CHEQUE","Cheque"
-        ONLINE_APP = "ONLINE_APP","Online App / Bank Transfer"
-
     class PaymentStatus(models.TextChoices):
         FULL    = "FULL","Full Payment"
         PARTIAL = "PARTIAL","Partial Payment"
@@ -23,7 +18,6 @@ class Purchase(WithTimeStamps):
 
     supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, related_name='purchases', verbose_name="Supplier")
     inventory = models.ForeignKey("inventory.Inventory", on_delete=models.PROTECT, related_name='purchases', verbose_name="Inventory")
-    payment_method = models.CharField(max_length=20,choices=PaymentMethod.choices,default=PaymentMethod.CASH,verbose_name="Payment Method")
     payment_status = models.CharField(max_length=20,choices=PaymentStatus.choices,default=PaymentStatus.FULL,verbose_name="Payment Status")
     purchase_date = models.DateField(verbose_name="Purchase Date")
     subtotal = models.DecimalField(max_digits=14, decimal_places=2, default=0, verbose_name="Subtotal (before discount)")
@@ -63,15 +57,9 @@ class PurchasePayment(WithTimeStamps):
         CHEQUE = "CHEQUE", "Cheque"
         ONLINE_APP = "ONLINE_APP", "Online App / Bank Transfer"
 
-    class PaymentStatus(models.TextChoices):
-        FULL = "FULL", "Full Payment"
-        PARTIAL = "PARTIAL", "Partial Payment"
-
     purchase = models.ForeignKey(Purchase,on_delete=models.CASCADE,related_name="payments",verbose_name="Purchase")
     payment_date = models.DateField(verbose_name="Payment Date")
     amount_paid = models.DecimalField(max_digits=14,decimal_places=2,validators=[MinValueValidator(0.01)],verbose_name="Amount Paid")
-    remaining_amount = models.DecimalField(max_digits=14,decimal_places=2,default=0,verbose_name="Remaining Amount")
-    payment_status = models.CharField(max_length=20,choices=PaymentStatus.choices,default=PaymentStatus.FULL,verbose_name="Payment Status")
     payment_method = models.CharField(max_length=20,choices=PaymentMethod.choices,default=PaymentMethod.CASH,verbose_name="Payment Method")
 
     class Meta:

@@ -1,6 +1,6 @@
 # sales/api/serializers.py
 from rest_framework import serializers
-from sales.models import Sale, SaleItem,SalePayment
+from sales.models import Sale, SaleItem, SalePayment
 from product.models import Product
 from customer.models import Customer
 from django.db import transaction
@@ -8,9 +8,10 @@ from decimal import Decimal
 from history.models import SaleHistory
 from inventory.models import Ledger
 
+
 class SaleItemSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.product_name', read_only=True)
-    
+
     class Meta:
         model = SaleItem
         fields = [
@@ -19,14 +20,19 @@ class SaleItemSerializer(serializers.ModelSerializer):
             'product_name',
             'quantity',
             'price',
-            ]
-        
+        ]
 
 
 class SaleSerializer(serializers.ModelSerializer):
     items = SaleItemSerializer(many=True)
     customer_name = serializers.CharField(source='customer.name', read_only=True)
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
+    payment_method=serializers.CharField(source='payment_method.payment_method', write_only=True,required=False)
+
+    amount_paid = serializers.DecimalField(
+        max_digits=14, decimal_places=2,
+        required=False, write_only=True
+    )
 
     class Meta:
         model = Sale
@@ -35,9 +41,10 @@ class SaleSerializer(serializers.ModelSerializer):
             'customer', 'customer_name',
             'inventory', 'inventory_name',
             'sale_date',
-            'payment_method', 'payment_status',
+            'payment_status',
             'subtotal', 'discount', 'total',
-            'items',
+            'amount_paid',
+            'items','payment_method',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
@@ -46,9 +53,60 @@ class SaleSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
 
-    # ==============================
-    # FIFO CONSUMPTION (FROM PURCHASE LEDGER)
-    # ==============================
+    # ----------------------------------------------------------
+    # VALIDATION
+    # ----------------------------------------------------------
+    def validate(self, attrs):
+        status = attrs.get('payment_status')
+        amount_paid = attrs.get('amount_paid')
+
+        if status == Sale.PaymentStatus.PARTIAL:
+
+            if not amount_paid:
+                raise serializers.ValidationError(
+                    {"amount_paid": "Paid amount is required when Payment Status is Partial."}
+                )
+
+            if amount_paid is not None and amount_paid <= 0:
+                raise serializers.ValidationError(
+                    {"amount_paid": "Paid Amount must be greater than zero."}
+                )
+
+        return attrs
+
+    # ----------------------------------------------------------
+    # AUTO-CREATE PAYMENT HELPER
+    # ----------------------------------------------------------
+    def _create_payment_if_needed(self, sale, amount_paid_input,payment_status,payment_method):
+        if payment_status == Sale.PaymentStatus.PENDING:
+            return
+
+        if payment_status == Sale.PaymentStatus.FULL:
+            actual_paid = sale.total
+        else:                                       # PARTIAL
+            actual_paid = amount_paid_input
+
+        remaining = sale.total - actual_paid
+
+        if remaining <= 0:
+            payment_status = Sale.PaymentStatus.FULL
+        else:
+            payment_status = Sale.PaymentStatus.PARTIAL
+
+        SalePayment.objects.create(
+            sale=sale,
+            payment_date=sale.sale_date,            # same date as the sale
+            amount_paid=actual_paid,
+            payment_method=payment_method.get('payment_method'),
+        )
+
+        # Correct parent status to match reality
+        sale.payment_status = payment_status
+        sale.save(update_fields=['payment_status'])
+
+    # ----------------------------------------------------------
+    # FIFO CONSUMPTION
+    # ----------------------------------------------------------
     def consume_fifo(self, product, inventory, sale, qty):
         remaining = qty
         total_cost = Decimal("0")
@@ -59,7 +117,7 @@ class SaleSerializer(serializers.ModelSerializer):
             .filter(
                 product=product,
                 inventory=inventory,
-                quantity__gt=0,  # PURCHASE only
+                quantity__gt=0,
                 remaining_quantity__gt=0
             )
             .order_by('id')
@@ -77,10 +135,11 @@ class SaleSerializer(serializers.ModelSerializer):
                 inventory=inventory,
                 product=product,
                 sale=sale,
-                quantity=-take,  # SALE
+                quantity=-take,
                 unit_price=batch.unit_price,
                 total_price=take * batch.unit_price,
-                remaining_quantity=0
+                remaining_quantity=0,
+                source_purchase_ledger=batch
             )
 
             total_cost += take * batch.unit_price
@@ -88,42 +147,57 @@ class SaleSerializer(serializers.ModelSerializer):
 
         if remaining > 0:
             raise serializers.ValidationError(
-                f"Insufficient stock for {product.product_name}"
+                f"Insufficient stock for {product.product_name}. Short by {remaining} units."
             )
 
         return total_cost
 
-    # ==============================
+    # ----------------------------------------------------------
     # RESTORE FIFO (ON UPDATE)
-    # ==============================
+    # ----------------------------------------------------------
     def restore_fifo(self, sale):
-        sale_ledgers = Ledger.objects.filter(sale=sale)
+        sale_ledgers = (
+            Ledger.objects
+            .filter(sale=sale)
+            .select_related('source_purchase_ledger', 'product')
+        )
 
         for entry in sale_ledgers:
             qty_to_restore = abs(entry.quantity)
 
-            batches = (
-                Ledger.objects
-                .filter(
-                    product=entry.product,
-                    inventory=entry.inventory,
-                    quantity__gt=0
+            if entry.source_purchase_ledger:
+                source = entry.source_purchase_ledger
+                source.remaining_quantity += qty_to_restore
+                source.save(update_fields=['remaining_quantity'])
+            else:
+                batches = (
+                    Ledger.objects
+                    .filter(
+                        product=entry.product,
+                        inventory=entry.inventory,
+                        quantity__gt=0
+                    )
+                    .order_by('id')
                 )
-                .order_by('-id')  # LIFO restore
-            )
+                for batch in batches:
+                    if qty_to_restore <= 0:
+                        break
+                    batch.remaining_quantity += qty_to_restore
+                    batch.save(update_fields=['remaining_quantity'])
+                    qty_to_restore = 0
 
-            for batch in batches:
-                if qty_to_restore <= 0:
-                    break
-                batch.remaining_quantity += qty_to_restore
-                batch.save(update_fields=['remaining_quantity'])
-                qty_to_restore = 0
+        affected_products = list(
+            sale_ledgers.values_list('product', flat=True).distinct()
+        )
 
         sale_ledgers.delete()
 
-    # ==============================
+        for product in Product.objects.filter(id__in=affected_products):
+            Ledger.recalculate_product_quantity(product)
+
+    # ----------------------------------------------------------
     # SERIALIZE ITEMS (dicts only)
-    # ==============================
+    # ----------------------------------------------------------
     def serialize_items(self, items):
         serialized = []
         for i in items:
@@ -135,9 +209,9 @@ class SaleSerializer(serializers.ModelSerializer):
             })
         return serialized
 
-    # ==============================
+    # ----------------------------------------------------------
     # HISTORY RECORDING
-    # ==============================
+    # ----------------------------------------------------------
     def record_history(self, sale, user, old_items, new_items, action, old_instance):
         SaleHistory.objects.create(
             sale=sale,
@@ -149,8 +223,6 @@ class SaleSerializer(serializers.ModelSerializer):
             new_inventory=sale.inventory.id,
             old_sale_date=old_instance.sale_date if old_instance else None,
             new_sale_date=sale.sale_date,
-            old_payment_method=old_instance.payment_method if old_instance else None,
-            new_payment_method=sale.payment_method,
             old_payment_status=old_instance.payment_status if old_instance else None,
             new_payment_status=sale.payment_status,
             old_subtotal=float(old_instance.subtotal) if old_instance else None,
@@ -164,21 +236,26 @@ class SaleSerializer(serializers.ModelSerializer):
             change_description=f"Sale {action.lower()}"
         )
 
-    # ==============================
+    # ----------------------------------------------------------
     # CREATE SALE
-    # ==============================
+    # ----------------------------------------------------------
     def create(self, validated_data):
         request = self.context.get('request')
         user = request.user if request and request.user.is_authenticated else None
+
         items_data = validated_data.pop('items')
+        amount_paid_input = validated_data.pop('amount_paid', None)
+        payment_method = validated_data.pop('payment_method', None)
 
         with transaction.atomic():
             sale = Sale.objects.create(**validated_data)
             subtotal = Decimal("0")
+            touched_products = set()
 
             for item in items_data:
                 product = item['product']
                 qty = item['quantity']
+                price = item.get('price', 0)
 
                 cost = self.consume_fifo(
                     product=product,
@@ -191,14 +268,21 @@ class SaleSerializer(serializers.ModelSerializer):
                     sale=sale,
                     product=product,
                     quantity=qty,
-                    price=cost / qty
+                    price=price,
                 )
 
-                subtotal += cost
+                subtotal += qty*price
+                touched_products.add(product)
 
             sale.subtotal = subtotal
             sale.total = subtotal - sale.discount
             sale.save(update_fields=['subtotal', 'total'])
+
+            # --- AUTO PAYMENT (runs AFTER total is finalised) ---
+            self._create_payment_if_needed(sale, amount_paid_input,validated_data.get('payment_status'),payment_method)
+
+            for product in touched_products:
+                Ledger.recalculate_product_quantity(product)
 
             self.record_history(
                 sale=sale,
@@ -211,13 +295,15 @@ class SaleSerializer(serializers.ModelSerializer):
 
         return sale
 
-    # ==============================
-    # UPDATE SALE
-    # ==============================
+    # ----------------------------------------------------------
+    # UPDATE SALE (no auto-payment on update)
+    # ----------------------------------------------------------
     def update(self, instance, validated_data):
         request = self.context.get('request')
         user = request.user if request and request.user.is_authenticated else None
+
         items_data = validated_data.pop('items')
+        validated_data.pop('amount_paid', None)         # ignored on update
 
         with transaction.atomic():
             old_instance = Sale.objects.get(pk=instance.pk)
@@ -227,19 +313,15 @@ class SaleSerializer(serializers.ModelSerializer):
                 )
             )
 
-            # Restore stock from previous sale
             self.restore_fifo(instance)
-
-            # Delete old items
             instance.items.all().delete()
 
-            # Update sale fields
             for attr, value in validated_data.items():
                 setattr(instance, attr, value)
 
             subtotal = Decimal("0")
+            touched_products = set()
 
-            # Re-apply FIFO for new items
             for item in items_data:
                 product = item['product']
                 qty = item['quantity']
@@ -259,12 +341,19 @@ class SaleSerializer(serializers.ModelSerializer):
                 )
 
                 subtotal += cost
+                touched_products.add(product)
 
             instance.subtotal = subtotal
             instance.total = subtotal - instance.discount
             instance.save()
 
-            # Record history
+            old_product_ids = {i['product_id'] for i in old_items}
+            new_product_ids = {p.id for p in touched_products}
+            all_ids = old_product_ids | new_product_ids
+
+            for product in Product.objects.filter(id__in=all_ids):
+                Ledger.recalculate_product_quantity(product)
+
             self.record_history(
                 sale=instance,
                 user=user,
@@ -277,9 +366,13 @@ class SaleSerializer(serializers.ModelSerializer):
         return instance
 
 
-
+# ==============================================================
+# SALE PAYMENT
+# ==============================================================
 class SalePaymentSerializer(serializers.ModelSerializer):
-    sale_total = serializers.DecimalField(source='sale.total',max_digits=14,decimal_places=2,read_only=True)
+    sale_total = serializers.DecimalField(
+        source='sale.total', max_digits=14, decimal_places=2, read_only=True
+    )
 
     class Meta:
         model = SalePayment
@@ -289,35 +382,23 @@ class SalePaymentSerializer(serializers.ModelSerializer):
             'sale_total',
             'payment_date',
             'amount_paid',
-            'remaining_amount',
-            'payment_status',
             'payment_method',
-            'created_at',
-            'updated_at',
-        ]
-        read_only_fields = [
-            'remaining_amount',
-            'payment_status',
-            'sale_total',
             'created_at',
             'updated_at',
         ]
 
     def validate(self, attrs):
-        # Handle POST + PATCH safely
         sale = attrs.get('sale') or getattr(self.instance, 'sale', None)
         amount_paid = attrs.get('amount_paid') or getattr(self.instance, 'amount_paid', None)
 
         if not sale:
             raise serializers.ValidationError("Sale is required.")
 
-        # 🚫 BLOCK payments if sale is PENDING
         if sale.payment_status == Sale.PaymentStatus.PENDING:
             raise serializers.ValidationError(
                 "Payments are not allowed because this sale is in PENDING status."
             )
 
-        # Total already paid (exclude current instance on PATCH)
         already_paid = sum(
             p.amount_paid for p in sale.payments.all()
             if not self.instance or p.id != self.instance.id
@@ -331,32 +412,29 @@ class SalePaymentSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
-
         sale = validated_data['sale']
         amount_paid = validated_data['amount_paid']
         total_paid = sum(p.amount_paid for p in sale.payments.all()) + amount_paid
         remaining = sale.total - total_paid
 
-        validated_data['remaining_amount'] = remaining
-        validated_data['payment_status'] = (
-            SalePayment.PaymentStatus.FULL if remaining == 0
-            else SalePayment.PaymentStatus.PARTIAL
-        )
-
         payment = super().create(validated_data)
-        sale.payment_status = payment.payment_status
-        sale.payment_method = payment.payment_method
 
-        sale.save(update_fields=['payment_status', 'payment_method'])
-        
-        
+        # Sync parent status
+        sale.payment_status = (
+            Sale.PaymentStatus.FULL if remaining <= 0
+            else Sale.PaymentStatus.PARTIAL
+        )
+        sale.save(update_fields=['payment_status'])
+
         return payment
 
     def update(self, instance, validated_data):
         sale = validated_data.get('sale', instance.sale)
         amount_paid = validated_data.get('amount_paid', instance.amount_paid)
 
-        total_paid = sum(p.amount_paid for p in sale.payments.all() if p.id != instance.id) + amount_paid
+        total_paid = sum(
+            p.amount_paid for p in sale.payments.all() if p.id != instance.id
+        ) + amount_paid
         remaining = sale.total - total_paid
 
         instance.amount_paid = amount_paid
@@ -364,11 +442,11 @@ class SalePaymentSerializer(serializers.ModelSerializer):
         instance.payment_method = validated_data.get('payment_method', instance.payment_method)
         instance.payment_date = validated_data.get('payment_date', instance.payment_date)
         instance.payment_status = (
-            SalePayment.PaymentStatus.FULL if remaining == 0 else SalePayment.PaymentStatus.PARTIAL
+            SalePayment.PaymentStatus.FULL if remaining <= 0
+            else SalePayment.PaymentStatus.PARTIAL
         )
         instance.save()
 
-        # Update sale
         sale.payment_status = instance.payment_status
         sale.payment_method = instance.payment_method
         sale.save(update_fields=['payment_status', 'payment_method'])
@@ -376,6 +454,9 @@ class SalePaymentSerializer(serializers.ModelSerializer):
         return instance
 
 
+# ==============================================================
+# SALE DETAIL (read-only)
+# ==============================================================
 class SaleDetailSerializer(serializers.ModelSerializer):
     customer_name = serializers.CharField(source='customer.name', read_only=True)
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
@@ -394,21 +475,19 @@ class SaleDetailSerializer(serializers.ModelSerializer):
             'inventory',
             'inventory_name',
             'sale_date',
-            'payment_method',
             'payment_status',
             'subtotal',
             'discount',
             'total',
             'items',
-            'remaining_amount',  # ✅ added BEFORE payments (as you showed)
+            'remaining_amount',
             'payments',
             'created_at',
             'updated_at'
         ]
+
     def get_remaining_amount(self, obj):
-        last_payment = obj.payments.order_by('-created_at').first()
+        total_paid = sum(payment.amount_paid for payment in obj.payments.all())
+        remaining = obj.total - total_paid
 
-        if last_payment:
-            return last_payment.remaining_amount
-
-        return 0
+        return remaining

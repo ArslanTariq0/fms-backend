@@ -22,7 +22,6 @@ class ProductInfoSerializer(serializers.ModelSerializer):
             'product_name',
             'product_category',
             'unit_of_measure',
-            'product_price',
             'inventories'
         ]
 

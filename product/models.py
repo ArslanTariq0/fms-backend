@@ -22,7 +22,6 @@ class Product(WithTimeStamps):
     product_name = models.CharField(max_length=255,unique=True)
     product_category = models.CharField(max_length=20,choices=CategoryChoices.choices)
     unit_of_measure = models.CharField(max_length=20,choices=UnitOfMeasureChoices.choices)
-    product_price = models.DecimalField(max_digits=12,decimal_places=5)
     is_active = models.BooleanField(default=True)
     quantity = models.IntegerField(
         default=0,
