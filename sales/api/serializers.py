@@ -44,7 +44,7 @@ class FIFOMixin:
             batch.remaining_quantity -= take
             batch.save(update_fields=['remaining_quantity'])
 
-            # Create consumption ledger entry
+            # Create consumption ledger entry WITH SOURCE LINK ✓
             Ledger.objects.create(
                 inventory=inventory,
                 product=product,
@@ -52,7 +52,8 @@ class FIFOMixin:
                 quantity=-take,
                 unit_price=batch.unit_price,
                 total_price=take * batch.unit_price,
-                remaining_quantity=0
+                remaining_quantity=0,
+                source_purchase_ledger=batch  # ✓ CRITICAL: links back to source
             )
 
             total_cost += take * batch.unit_price
@@ -62,7 +63,7 @@ class FIFOMixin:
         if remaining > 0:
             raise serializers.ValidationError({
                 'items': [f"Insufficient stock for {product.product_name}. "
-                         f"Available: {consumed}, Requested: {quantity}"]
+                          f"Available: {consumed}, Requested: {quantity}"]
             })
 
         return total_cost, consumed
@@ -73,31 +74,39 @@ class FIFOMixin:
         Restore stock by reversing FIFO consumption
         Returns: Set of affected product IDs
         """
-        sale_ledgers = Ledger.objects.filter(sale=sale).select_related('product')
+        sale_ledgers = (
+            Ledger.objects
+            .filter(sale=sale)
+            .select_related('product', 'source_purchase_ledger')
+        )
         affected_products = set()
 
         for entry in sale_ledgers:
             qty_to_restore = abs(entry.quantity)
             affected_products.add(entry.product.id)
 
-            # Find original purchase batches and restore
-            batches = (
-                Ledger.objects
-                .filter(
-                    product=entry.product,
-                    inventory=entry.inventory,
-                    quantity__gt=0,  # Purchase entries
-                    id__lte=entry.id  # Only batches created before this sale
+            if entry.source_purchase_ledger:
+                # ✓ PRECISE RESTORATION: restore to exact source batch
+                source = entry.source_purchase_ledger
+                source.remaining_quantity += qty_to_restore
+                source.save(update_fields=['remaining_quantity'])
+            else:
+                # Fallback for legacy data (should not happen in new code)
+                batches = (
+                    Ledger.objects
+                    .filter(
+                        product=entry.product,
+                        inventory=entry.inventory,
+                        quantity__gt=0
+                    )
+                    .order_by('-id')  # LIFO for restoration fallback
                 )
-                .order_by('id')
-            )
-
-            for batch in batches:
-                if qty_to_restore <= 0:
-                    break
-                batch.remaining_quantity += qty_to_restore
-                batch.save(update_fields=['remaining_quantity'])
-                qty_to_restore = 0
+                for batch in batches:
+                    if qty_to_restore <= 0:
+                        break
+                    batch.remaining_quantity += qty_to_restore
+                    batch.save(update_fields=['remaining_quantity'])
+                    qty_to_restore = 0
 
         sale_ledgers.delete()
         return affected_products
@@ -132,6 +141,8 @@ class HistoryMixin:
             new_inventory=sale.inventory_id,
             old_sale_date=old_instance.sale_date if old_instance else None,
             new_sale_date=sale.sale_date,
+            old_payment_method=getattr(old_instance, 'payment_method', None) if old_instance else None,
+            new_payment_method=getattr(sale, 'payment_method', None),
             old_payment_status=old_instance.payment_status if old_instance else None,
             new_payment_status=sale.payment_status,
             old_subtotal=float(old_instance.subtotal) if old_instance else None,
@@ -255,7 +266,7 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
                 })
             if amount_paid >= estimated_total:
                 raise serializers.ValidationError({
-                    'amount_paid': f'Amount paid (Rs.{amount_paid}) must be less than or equal to total (Rs.{estimated_total})'
+                    'amount_paid': f'Amount paid (Rs.{amount_paid}) must be less than total (Rs.{estimated_total}) for PARTIAL payment status.'
                 })
 
         # Validate amount_paid doesn't exceed total (for all statuses)
@@ -273,15 +284,6 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
                 })
 
         return attrs
-
-    def _calculate_totals(self, items_data, discount):
-        """Calculate subtotal and total"""
-        subtotal = sum(
-            Decimal(str(item['quantity'])) * Decimal(str(item['price']))
-            for item in items_data
-        )
-        total = max(subtotal - discount, Decimal('0'))
-        return subtotal, total
 
     def _create_automatic_payment(self, sale, amount_paid, payment_method):
         """Create payment automatically during sale creation"""
@@ -418,6 +420,7 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
             setattr(instance, attr, value)
 
         # Process new items
+        new_products = set()
         if items_data:
             subtotal, new_products = self._process_sale_items(instance, items_data)
             instance.subtotal = subtotal
@@ -426,7 +429,7 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
         instance.save()
 
         # Recalculate quantities for all affected products
-        all_affected = old_products | new_products if items_data else old_products
+        all_affected = old_products | {p.id for p in new_products}
         for product_id in all_affected:
             try:
                 product = Product.objects.get(id=product_id)
