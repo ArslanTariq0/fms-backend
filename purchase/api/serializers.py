@@ -1,23 +1,130 @@
 from rest_framework import serializers
 from purchase.models import Purchase, PurchaseItem, PurchasePayment
 from product.models import Product
-from supplier.models import Supplier
-from inventory.models import Inventory, Ledger
+from inventory.models import Ledger
 from history.models import PurchaseHistory
 from django.db import transaction
-from decimal import Decimal
 from django.db.models import F
+from decimal import Decimal
 
 
+# ===================================================================
+# HELPER MIXINS
+# ===================================================================
+class InventoryMixin:
+    """Mixin for inventory operations"""
+
+    @staticmethod
+    def create_ledger_entries(purchase, items_data):
+        """
+        Create ledger entries for purchased items
+        Returns: (subtotal, affected_products)
+        """
+        subtotal = Decimal('0')
+        affected_products = set()
+
+        for item_data in items_data:
+            product = item_data['product']
+            quantity = item_data['quantity']
+            price = item_data.get('price')
+
+            # Create purchase item
+            PurchaseItem.objects.create(
+                purchase=purchase,
+                product=product,
+                quantity=quantity,
+                price=price
+            )
+
+            # Create ledger entry (PURCHASE - adds to inventory)
+            Ledger.objects.create(
+                inventory=purchase.inventory,
+                product=product,
+                purchase=purchase,
+                quantity=quantity,  # Positive for purchase
+                unit_price=price,
+                total_price=quantity * price,
+                remaining_quantity=quantity  # FIFO: starts with full quantity
+            )
+
+            subtotal += quantity * price
+            affected_products.add(product)
+
+        return subtotal, affected_products
+
+    @staticmethod
+    def delete_ledger_entries(purchase):
+        """
+        Delete ledger entries for purchase
+        Returns: Set of affected product IDs
+        """
+        ledger_entries = Ledger.objects.filter(purchase=purchase).select_related('product')
+        affected_products = {entry.product.id for entry in ledger_entries}
+
+        ledger_entries.delete()
+
+        return affected_products
+
+
+class HistoryMixin:
+    """Mixin for history logging"""
+
+    @staticmethod
+    def serialize_items_for_history(items):
+        """Convert items to dict format for history"""
+        return [
+            {
+                "product_id": i.get('product_id') or i.get('product'),
+                "product_name": i.get('product__product_name') or i.get('product_name'),
+                "quantity": i.get('quantity'),
+                "price": float(i.get('price', 0))
+            }
+            for i in items
+        ]
+
+    @staticmethod
+    def log_purchase_history(purchase, user, old_items, new_items, action, old_instance=None):
+        """Create history log entry"""
+        PurchaseHistory.objects.create(
+            purchase=purchase,
+            performed_by=user,
+            action=action,
+            old_supplier=old_instance.supplier_id if old_instance else None,
+            new_supplier=purchase.supplier_id,
+            old_inventory=old_instance.inventory_id if old_instance else None,
+            new_inventory=purchase.inventory_id,
+            old_purchase_date=old_instance.purchase_date if old_instance else None,
+            new_purchase_date=purchase.purchase_date,
+            old_payment_status=old_instance.payment_status if old_instance else None,
+            new_payment_status=purchase.payment_status,
+            old_subtotal=float(old_instance.subtotal) if old_instance else None,
+            new_subtotal=float(purchase.subtotal),
+            old_discount=float(old_instance.discount) if old_instance else None,
+            new_discount=float(purchase.discount),
+            old_total=float(old_instance.total) if old_instance else None,
+            new_total=float(purchase.total),
+            old_items=old_items,
+            new_items=new_items,
+            change_description=f"Purchase {action.lower()}"
+        )
+
+
+# ===================================================================
+# PURCHASE ITEM SERIALIZER
+# ===================================================================
 class PurchaseItemSerializer(serializers.ModelSerializer):
+    """Serializer for individual purchase items"""
+
     product_name = serializers.CharField(source='product.product_name', read_only=True)
     remaining_quantity = serializers.SerializerMethodField()
 
     class Meta:
         model = PurchaseItem
         fields = ['id', 'product', 'product_name', 'quantity', 'price', 'remaining_quantity']
+        read_only_fields = ['id', 'product_name', 'remaining_quantity']
 
     def get_remaining_quantity(self, obj):
+        """Get remaining quantity from ledger"""
         ledger_row = Ledger.objects.filter(
             purchase=obj.purchase,
             product=obj.product,
@@ -25,18 +132,43 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
         ).first()
         return ledger_row.remaining_quantity if ledger_row else 0
 
+    def validate_quantity(self, value):
+        """Ensure quantity is positive"""
+        if value <= 0:
+            raise serializers.ValidationError("Quantity must be greater than zero.")
+        return value
 
-class PurchaseSerializer(serializers.ModelSerializer):
+    def validate_price(self, value):
+        """Ensure price is non-negative"""
+        if value < 0:
+            raise serializers.ValidationError("Price cannot be negative.")
+        return value
+
+
+# ===================================================================
+# PURCHASE SERIALIZER (CREATE/UPDATE)
+# ===================================================================
+class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializer):
+    """
+    Main serializer for creating and updating purchases
+    Handles inventory ledger creation and automatic payment creation
+    """
+
     items = PurchaseItemSerializer(many=True)
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
-    payment_method = serializers.CharField(source='payment_method.payment_method', write_only=True, required=False)
 
-    # Accept amount_paid from frontend on create — not a model field,
-    # so write_only + required=False.  Used only when status is PARTIAL.
+    # Optional fields for automatic payment creation
     amount_paid = serializers.DecimalField(
-        max_digits=14, decimal_places=2,
-        required=False, write_only=True
+        max_digits=14,
+        decimal_places=2,
+        required=False,
+        write_only=True
+    )
+    payment_method = serializers.ChoiceField(
+        choices=PurchasePayment.PaymentMethod.choices,
+        required=False,
+        write_only=True
     )
 
     class Meta:
@@ -46,268 +178,230 @@ class PurchaseSerializer(serializers.ModelSerializer):
             'supplier', 'supplier_name',
             'inventory', 'inventory_name',
             'purchase_date',
-            'payment_method', 'payment_status',
+            'payment_status',
             'subtotal', 'discount', 'total',
-            'amount_paid',                          # write-only, not returned
+            'amount_paid', 'payment_method',
             'items',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
-            'subtotal', 'total',
+            'id', 'subtotal', 'total',
             'supplier_name', 'inventory_name',
             'created_at', 'updated_at'
         ]
 
-    # ----------------------------------------------------------
-    # VALIDATION
-    # ----------------------------------------------------------
     def validate(self, attrs):
-        status = attrs.get('payment_status')
+        """Validate purchase data"""
+        payment_status = attrs.get('payment_status')
         amount_paid = attrs.get('amount_paid')
+        items = attrs.get('items', [])
+        discount = attrs.get('discount', Decimal('0'))
 
-        # PARTIAL requires amount_paid from the frontend
-        if status == Purchase.PaymentStatus.PARTIAL and not amount_paid:
-            raise serializers.ValidationError(
-                {"amount_paid": "amount_paid is required when payment_status is PARTIAL."}
-            )
+        # Validate items exist
+        if not items:
+            raise serializers.ValidationError({
+                'items': 'At least one item is required.'
+            })
 
-        # amount_paid must be positive when provided
-        if amount_paid is not None and amount_paid <= 0:
-            raise serializers.ValidationError(
-                {"amount_paid": "amount_paid must be greater than zero."}
-            )
+        # Validate discount
+        if discount < 0:
+            raise serializers.ValidationError({
+                'discount': 'Discount cannot be negative.'
+            })
+
+        # Calculate estimated total to validate amount_paid
+        estimated_subtotal = sum(
+            Decimal(str(item.get('quantity', 0))) * Decimal(str(item.get('price', 0)))
+            for item in items
+        )
+        estimated_total = max(estimated_subtotal - discount, Decimal('0'))
+
+        # Validate partial payment
+        if payment_status == Purchase.PaymentStatus.PARTIAL:
+            if not amount_paid:
+                raise serializers.ValidationError({
+                    'amount_paid': 'Amount paid is required for PARTIAL payment status.'
+                })
+            if amount_paid <= 0:
+                raise serializers.ValidationError({
+                    'amount_paid': 'Amount paid must be greater than zero.'
+                })
+            if amount_paid >= estimated_total:
+                raise serializers.ValidationError({
+                    'amount_paid': f'Amount paid (Rs.{amount_paid}) must be less than total (Rs.{estimated_total}) for PARTIAL payment status. Use FULL payment status instead.'
+                })
+
+        # Validate amount_paid doesn't exceed total (for all statuses)
+        if amount_paid and amount_paid > estimated_total:
+            raise serializers.ValidationError({
+                'amount_paid': f'Amount paid (Rs.{amount_paid}) cannot exceed total amount (Rs.{estimated_total}).'
+            })
+
+        # Validate full payment
+        if payment_status == Purchase.PaymentStatus.FULL and amount_paid:
+            if amount_paid != estimated_total:
+                raise serializers.ValidationError({
+                    'amount_paid': f'For FULL payment status, amount paid must equal total (Rs.{estimated_total}). '
+                                   f'Either set amount_paid to {estimated_total} or use PARTIAL status.'
+                })
 
         return attrs
 
-    # ----------------------------------------------------------
-    # AUTO-CREATE PAYMENT HELPER
-    # ----------------------------------------------------------
-    def _create_payment_if_needed(self, purchase, amount_paid_input,payment_status,payment_method):
+    def _create_automatic_payment(self, purchase, amount_paid, payment_method):
+        """Create payment automatically during purchase creation"""
+        if purchase.payment_status == Purchase.PaymentStatus.PENDING:
+            return
 
-        if payment_status == Purchase.PaymentStatus.PENDING:
-            return                                  # no payment at all
+        # Determine actual amount
+        if purchase.payment_status == Purchase.PaymentStatus.FULL:
+            actual_amount = purchase.total
+        else:  # PARTIAL
+            actual_amount = amount_paid or Decimal('0')
 
-        # Determine the actual amount to pay
-        if payment_status == Purchase.PaymentStatus.FULL:
-            actual_paid = purchase.total            # force full amount
-        else:                                       # PARTIAL
-            actual_paid = amount_paid_input
+        if actual_amount <= 0:
+            return
 
-        remaining = purchase.total - actual_paid
-
-        # Derive the correct statuses from the math, not from user input
-        if remaining <= 0:
-            pay_status = Purchase.PaymentStatus.FULL
-        else:
-            pay_status = Purchase.PaymentStatus.PARTIAL
-
+        # Create payment
         PurchasePayment.objects.create(
             purchase=purchase,
-            payment_date=purchase.purchase_date,    # same date as purchase
-            amount_paid=actual_paid,
-            payment_method=payment_method.get('payment_method')
+            payment_date=purchase.purchase_date,
+            amount_paid=actual_amount,
+            payment_method=payment_method or PurchasePayment.PaymentMethod.CASH
         )
 
-        # Correct the parent purchase status to match reality
-        purchase.payment_status = pay_status
+        # Update purchase status based on actual payment
+        total_paid = actual_amount
+        if total_paid >= purchase.total:
+            purchase.payment_status = Purchase.PaymentStatus.FULL
+        elif total_paid > 0:
+            purchase.payment_status = Purchase.PaymentStatus.PARTIAL
+
         purchase.save(update_fields=['payment_status'])
 
-    # ----------------------------------------------------------
-    # HISTORY
-    # ----------------------------------------------------------
-    def record_history(self, purchase, user, old_items=None,
-                       new_instance=None, action="CREATED", old_instance=None):
-        new_items = [
-            {
-                "product_id": i.product.id,
-                "product_name": i.product.product_name,
-                "quantity": i.quantity,
-                "price": float(i.price)
-            }
-            for i in new_instance.items.all()
-        ] if new_instance else None
-
-        PurchaseHistory.objects.create(
-            purchase=purchase,
-            performed_by=user,
-            action=action,
-            old_supplier=old_instance.supplier.id if old_instance else None,
-            new_supplier=new_instance.supplier.id,
-            old_inventory=old_instance.inventory.id if old_instance else None,
-            new_inventory=new_instance.inventory.id,
-            old_purchase_date=old_instance.purchase_date if old_instance else None,
-            new_purchase_date=new_instance.purchase_date,
-            old_payment_status=old_instance.payment_status if old_instance else None,
-            new_payment_status=new_instance.payment_status,
-            old_subtotal=old_instance.subtotal if old_instance else None,
-            new_subtotal=new_instance.subtotal,
-            old_discount=old_instance.discount if old_instance else None,
-            new_discount=new_instance.discount,
-            old_total=old_instance.total if old_instance else None,
-            new_total=new_instance.total,
-            old_items=old_items,
-            new_items=new_items,
-            change_description=f"Purchase {action.lower()}"
-        )
-
-    # ----------------------------------------------------------
-    # CREATE PURCHASE
-    # ----------------------------------------------------------
+    @transaction.atomic
     def create(self, validated_data):
+        """Create new purchase with inventory ledger entries"""
         request = self.context.get('request')
-        user = request.user if request and request.user.is_authenticated else None
+        user = request.user if request and hasattr(request, 'user') else None
 
+        # Extract nested data
         items_data = validated_data.pop('items')
-        amount_paid_input = validated_data.pop('amount_paid', None)
+        amount_paid = validated_data.pop('amount_paid', None)
         payment_method = validated_data.pop('payment_method', None)
 
-        with transaction.atomic():
-            purchase = Purchase.objects.create(**validated_data)
-            subtotal = Decimal("0")
-            touched_products = set()
+        # Create purchase instance
+        purchase = Purchase.objects.create(**validated_data)
 
-            for item in items_data:
-                product = item['product']
-                qty = item['quantity']
-                price = item.get('price') or product.product_price
+        # Create ledger entries and get subtotal
+        subtotal, affected_products = self.create_ledger_entries(purchase, items_data)
 
-                touched_products.add(product)
+        # Update purchase totals
+        purchase.subtotal = subtotal
+        purchase.total = subtotal - purchase.discount
+        purchase.save(update_fields=['subtotal', 'total'])
 
-                PurchaseItem.objects.create(
-                    purchase=purchase,
-                    product=product,
-                    quantity=qty,
-                    price=price
-                )
+        # Create automatic payment if needed
+        self._create_automatic_payment(purchase, amount_paid, payment_method)
 
-                Ledger.objects.create(
-                    inventory=purchase.inventory,
-                    product=product,
-                    purchase=purchase,
-                    quantity=qty,
-                    unit_price=price,
-                    total_price=qty * price,
-                    remaining_quantity=qty
-                )
+        # Recalculate product quantities
+        for product in affected_products:
+            Ledger.recalculate_product_quantity(product)
 
-                subtotal += qty * price
-
-            purchase.subtotal = subtotal
-            purchase.total = subtotal - purchase.discount
-            purchase.save(update_fields=['subtotal', 'total'])
-
-            # --- AUTO PAYMENT (runs AFTER total is finalised) ---
-            self._create_payment_if_needed(purchase, amount_paid_input,validated_data.get('payment_status'),payment_method)
-
-            for product in touched_products:
-                Ledger.recalculate_product_quantity(product)
-
-            self.record_history(
-                purchase=purchase,
-                user=user,
-                old_items=None,
-                new_instance=purchase,
-                action="CREATED"
-            )
+        # Log history
+        self.log_purchase_history(
+            purchase=purchase,
+            user=user,
+            old_items=None,
+            new_items=self.serialize_items_for_history(
+                list(purchase.items.values('product_id', 'product__product_name', 'quantity', 'price'))
+            ),
+            action="CREATED"
+        )
 
         return purchase
 
-    # ----------------------------------------------------------
-    # UPDATE PURCHASE (SAFE — no auto-payment on update)
-    # ----------------------------------------------------------
+    @transaction.atomic
     def update(self, instance, validated_data):
+        """Update existing purchase (only if not consumed)"""
         request = self.context.get('request')
-        user = request.user if request and request.user.is_authenticated else None
-        items_data = validated_data.pop('items', None)
-        validated_data.pop('amount_paid', None)         # ignored on update
+        user = request.user if request and hasattr(request, 'user') else None
 
+        # Check if purchase has been consumed (sold)
         if Ledger.objects.filter(
-            purchase=instance,
-            remaining_quantity__lt=F('quantity')
-        ).exists():
-            raise serializers.ValidationError(
-                "Cannot update purchase because stock from this purchase has already been sold."
-            )
-
-        with transaction.atomic():
-            old_items_snapshot = [
-                {
-                    "product_id": i.product.id,
-                    "product_name": i.product.product_name,
-                    "quantity": i.quantity,
-                    "price": float(i.price)
-                }
-                for i in instance.items.select_related('product')
-            ]
-
-            old_instance = Purchase.objects.get(pk=instance.pk)
-            touched_products = set()
-
-            for item in instance.items.select_related('product'):
-                touched_products.add(item.product)
-
-            for attr, value in validated_data.items():
-                setattr(instance, attr, value)
-
-            if items_data is not None:
-                instance.items.all().delete()
-                Ledger.objects.filter(purchase=instance).delete()
-
-                subtotal = Decimal("0")
-
-                for item in items_data:
-                    product = item['product']
-                    qty = item['quantity']
-                    price = item.get('price') or product.product_price
-
-                    touched_products.add(product)
-
-                    PurchaseItem.objects.create(
-                        purchase=instance,
-                        product=product,
-                        quantity=qty,
-                        price=price
-                    )
-
-                    Ledger.objects.create(
-                        inventory=instance.inventory,
-                        product=product,
-                        purchase=instance,
-                        quantity=qty,
-                        unit_price=price,
-                        total_price=qty * price,
-                        remaining_quantity=qty
-                    )
-
-                    subtotal += qty * price
-
-                instance.subtotal = subtotal
-                instance.total = subtotal - instance.discount
-
-            instance.save()
-
-            for product in touched_products:
-                Ledger.recalculate_product_quantity(product)
-
-            self.record_history(
                 purchase=instance,
-                user=user,
-                old_items=old_items_snapshot,
-                new_instance=instance,
-                action="UPDATED",
-                old_instance=old_instance
-            )
+                remaining_quantity__lt=F('quantity')
+        ).exists():
+            raise serializers.ValidationError({
+                'detail': 'Cannot update purchase because stock from this purchase has already been sold.'
+            })
+
+        # Store old state for history
+        old_instance = Purchase.objects.get(pk=instance.pk)
+        old_items = list(
+            instance.items.values('product_id', 'product__product_name', 'quantity', 'price')
+        )
+
+        # Extract nested data
+        items_data = validated_data.pop('items', None)
+        validated_data.pop('amount_paid', None)  # Ignore on update
+        validated_data.pop('payment_method', None)
+
+        # Get old products before deletion
+        old_products = self.delete_ledger_entries(instance)
+
+        # Delete old items
+        instance.items.all().delete()
+
+        # Update purchase fields
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+
+        # Process new items
+        new_products = set()
+        if items_data:
+            subtotal, new_products = self.create_ledger_entries(instance, items_data)
+            instance.subtotal = subtotal
+            instance.total = subtotal - instance.discount
+
+        instance.save()
+
+        # Recalculate quantities for all affected products
+        all_affected = old_products | {p.id for p in new_products}
+        for product_id in all_affected:
+            try:
+                product = Product.objects.get(id=product_id)
+                Ledger.recalculate_product_quantity(product)
+            except Product.DoesNotExist:
+                pass
+
+        # Log history
+        self.log_purchase_history(
+            purchase=instance,
+            user=user,
+            old_items=self.serialize_items_for_history(old_items),
+            new_items=self.serialize_items_for_history(
+                list(instance.items.values('product_id', 'product__product_name', 'quantity', 'price'))
+            ),
+            action="UPDATED",
+            old_instance=old_instance
+        )
 
         return instance
 
 
-# ==============================================================
-# PURCHASE PAYMENT
-# ==============================================================
+# ===================================================================
+# PURCHASE PAYMENT SERIALIZER
+# ===================================================================
 class PurchasePaymentSerializer(serializers.ModelSerializer):
+    """Serializer for purchase payments (supports partial payments)"""
+
     purchase_total = serializers.DecimalField(
-        source='purchase.total', max_digits=14, decimal_places=2, read_only=True
+        source='purchase.total',
+        max_digits=14,
+        decimal_places=2,
+        read_only=True
     )
+    remaining_balance = serializers.SerializerMethodField()
 
     class Meta:
         model = PurchasePayment
@@ -318,118 +412,109 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
             'payment_date',
             'amount_paid',
             'payment_method',
+            'remaining_balance',
             'created_at',
             'updated_at',
         ]
-        read_only_fields = [
-            'purchase_total',
-            'created_at',
-            'updated_at',
-        ]
+        read_only_fields = ['id', 'purchase_total', 'remaining_balance', 'created_at', 'updated_at']
+
+    def get_remaining_balance(self, obj):
+        """Calculate remaining balance after this payment"""
+        total_paid = sum(p.amount_paid for p in obj.purchase.payments.all())
+        return max(obj.purchase.total - total_paid, Decimal('0'))
 
     def validate(self, attrs):
-        purchase = attrs.get('purchase') or getattr(self.instance, 'purchase', None)
-        amount_paid = attrs.get('amount_paid') or getattr(self.instance, 'amount_paid', None)
+        """Validate payment data"""
+        purchase = attrs.get('purchase') or (self.instance.purchase if self.instance else None)
+        amount_paid = attrs.get('amount_paid') or (self.instance.amount_paid if self.instance else None)
 
         if not purchase:
-            raise serializers.ValidationError("Purchase is required.")
+            raise serializers.ValidationError({'purchase': 'Purchase is required.'})
 
+        # Block payments for PENDING purchases
         if purchase.payment_status == Purchase.PaymentStatus.PENDING:
-            raise serializers.ValidationError(
-                "Payments are not allowed because this purchase is in PENDING status."
-            )
+            raise serializers.ValidationError({
+                'purchase': 'Cannot create payments for purchases with PENDING status.'
+            })
 
-        already_paid = sum(
-            p.amount_paid for p in purchase.payments.all()
-            if not self.instance or p.id != self.instance.id
-        )
+        # Calculate already paid (excluding current instance)
+        existing_payments = purchase.payments.exclude(pk=self.instance.pk) if self.instance else purchase.payments.all()
+        already_paid = sum(p.amount_paid for p in existing_payments)
+        remaining = purchase.total - already_paid
 
-        if amount_paid is not None and amount_paid > (purchase.total - already_paid):
-            raise serializers.ValidationError(
-                "Paid amount exceeds remaining purchase balance."
-            )
+        # Validate amount
+        if amount_paid and amount_paid > remaining:
+            raise serializers.ValidationError({
+                'amount_paid': f'Payment amount (Rs.{amount_paid}) exceeds remaining balance (Rs.{remaining}).'
+            })
 
         return attrs
 
+    def _update_purchase_status(self, purchase):
+        """Update purchase payment status based on total payments"""
+        total_paid = sum(p.amount_paid for p in purchase.payments.all())
+
+        if total_paid >= purchase.total:
+            purchase.payment_status = Purchase.PaymentStatus.FULL
+        elif total_paid > 0:
+            purchase.payment_status = Purchase.PaymentStatus.PARTIAL
+        else:
+            purchase.payment_status = Purchase.PaymentStatus.PENDING
+
+        purchase.save(update_fields=['payment_status'])
+
+    @transaction.atomic
     def create(self, validated_data):
-        purchase = validated_data['purchase']
-        amount_paid = validated_data['amount_paid']
-
-        total_paid = sum(p.amount_paid for p in purchase.payments.all()) + amount_paid
-        remaining = purchase.total - total_paid
-
-        validated_data['payment_status'] = (
-            PurchasePayment.PaymentStatus.FULL if remaining <= 0
-            else PurchasePayment.PaymentStatus.PARTIAL
-        )
-
+        """Create new payment and update purchase status"""
         payment = super().create(validated_data)
-
-        # Sync parent status
-        purchase.payment_status = payment.payment_status
-        purchase.payment_method = payment.payment_method
-        purchase.save(update_fields=['payment_status', 'payment_method'])
-
+        self._update_purchase_status(payment.purchase)
         return payment
 
+    @transaction.atomic
     def update(self, instance, validated_data):
-        purchase = validated_data.get('purchase', instance.purchase)
-        amount_paid = validated_data.get('amount_paid', instance.amount_paid)
-
-        total_paid = sum(
-            p.amount_paid for p in purchase.payments.all() if p.id != instance.id
-        ) + amount_paid
-        remaining = purchase.total - total_paid
-
-        instance.amount_paid = amount_paid
-        instance.remaining_amount = remaining
-        instance.payment_method = validated_data.get('payment_method', instance.payment_method)
-        instance.payment_date = validated_data.get('payment_date', instance.payment_date)
-        instance.payment_status = (
-            PurchasePayment.PaymentStatus.FULL if remaining <= 0
-            else PurchasePayment.PaymentStatus.PARTIAL
-        )
-        instance.save()
-
-        purchase.payment_status = instance.payment_status
-        purchase.payment_method = instance.payment_method
-        purchase.save(update_fields=['payment_status', 'payment_method'])
-
-        return instance
+        """Update payment and recalculate purchase status"""
+        payment = super().update(instance, validated_data)
+        self._update_purchase_status(payment.purchase)
+        return payment
 
 
-# ==============================================================
-# PURCHASE DETAIL (read-only)
-# ==============================================================
+# ===================================================================
+# PURCHASE DETAIL SERIALIZER (READ-ONLY)
+# ===================================================================
 class PurchaseDetailSerializer(serializers.ModelSerializer):
+    """
+    Detailed serializer for viewing complete purchase information
+    Includes items, payments, and calculated fields
+    """
+
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
     items = PurchaseItemSerializer(many=True, read_only=True)
     payments = PurchasePaymentSerializer(many=True, read_only=True)
+
+    total_paid = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
 
     class Meta:
         model = Purchase
         fields = [
             'id',
-            'supplier',
-            'supplier_name',
-            'inventory',
-            'inventory_name',
+            'supplier', 'supplier_name',
+            'inventory', 'inventory_name',
             'purchase_date',
             'payment_status',
-            'subtotal',
-            'discount',
-            'total',
+            'subtotal', 'discount', 'total',
+            'total_paid', 'remaining_amount',
             'items',
-            'remaining_amount',
             'payments',
-            'created_at',
-            'updated_at'
+            'created_at', 'updated_at'
         ]
 
-    def get_remaining_amount(self, obj):
-        total_paid = sum(payment.amount_paid for payment in obj.payments.all())
-        remaining = obj.total - total_paid
+    def get_total_paid(self, obj):
+        """Calculate total amount paid"""
+        return sum(payment.amount_paid for payment in obj.payments.all())
 
-        return remaining
+    def get_remaining_amount(self, obj):
+        """Calculate remaining balance"""
+        total_paid = self.get_total_paid(obj)
+        return max(obj.total - total_paid, Decimal('0'))
