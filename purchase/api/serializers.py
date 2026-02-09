@@ -240,6 +240,10 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
         
 
         estimated_total = max(estimated_subtotal - discount, Decimal('0'))
+        if estimated_total == 0:
+            raise serializers.ValidationError({
+            '__all__': 'Cannot create a purchase with total amount of zero.'
+            })
 
         # Validate partial payment
         if payment_status == Purchase.PaymentStatus.PARTIAL:
@@ -457,10 +461,7 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'purchase': 'Purchase is required.'})
 
         # Block payments for PENDING purchases
-        if purchase.payment_status == Purchase.PaymentStatus.PENDING:
-            raise serializers.ValidationError({
-                'purchase': 'Cannot create payments for purchases with PENDING status.'
-            })
+        
 
         # Calculate already paid (excluding current instance)
         existing_payments = purchase.payments.exclude(pk=self.instance.pk) if self.instance else purchase.payments.all()

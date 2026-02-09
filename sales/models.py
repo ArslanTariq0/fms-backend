@@ -178,10 +178,7 @@ class SalePayment(WithTimeStamps):
         """Validate payment"""
         super().clean()
 
-        if self.sale.payment_status == Sale.PaymentStatus.PENDING:
-            raise ValidationError(
-                "Cannot create payment for a sale with PENDING status."
-            )
+        
 
         if self.amount_paid:
             # Calculate total already paid (excluding current instance if updating)

@@ -188,11 +188,7 @@ class PurchasePayment(WithTimeStamps):
     def clean(self):
         """Validate payment"""
         super().clean()
-
-        if self.purchase.payment_status == Purchase.PaymentStatus.PENDING:
-            raise ValidationError(
-                "Cannot create payment for a purchase with PENDING status."
-            )
+ 
 
         if self.amount_paid:
             # Calculate total already paid (excluding current instance if updating)
