@@ -259,6 +259,11 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
             })
         estimated_total = max(estimated_subtotal - discount, Decimal('0'))
 
+        if estimated_total == 0:
+            raise serializers.ValidationError({
+            '__all__': 'Cannot create a purchase with total amount of zero.'
+            })
+
         # Validate partial payment
         if payment_status == Sale.PaymentStatus.PARTIAL:
             if not amount_paid:
@@ -501,10 +506,7 @@ class SalePaymentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'sale': 'Sale is required.'})
 
         # Block payments for PENDING sales
-        if sale.payment_status == Sale.PaymentStatus.PENDING:
-            raise serializers.ValidationError({
-                'sale': ['Cannot create payments for sales with PENDING status.']
-            })
+        
 
         # Calculate already paid (excluding current instance)
         existing_payments = sale.payments.exclude(pk=self.instance.pk) if self.instance else sale.payments.all()
