@@ -2,7 +2,8 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
-from django.db.models import Sum, Count, F, Q, Avg, Max, Min
+from django.db.models import Sum, Count, F, Q, Avg, Max, Min,DecimalField,ExpressionWrapper
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from datetime import timedelta, date
 from decimal import Decimal
@@ -82,11 +83,20 @@ class DashboardAPIView(APIView):
         )['total'] or Decimal('0')
 
         # Pending payments (sales with PENDING or PARTIAL status)
-        pending_payments = Sale.objects.filter(
-            payment_status__in=[Sale.PaymentStatus.PENDING, Sale.PaymentStatus.PARTIAL]
-        ).aggregate(
-            amount=Sum('total'),
-            count=Count('id')
+        pending_payments = (
+            Sale.objects
+            .annotate(
+                total_paid=Coalesce(Sum('payments__amount_paid'), 0),
+                remaining_amount=ExpressionWrapper(
+                    F('total') - Coalesce(Sum('payments__amount_paid'), 0),
+                    output_field=DecimalField(max_digits=14, decimal_places=2)
+                )
+            )
+            .filter(remaining_amount__gt=0)
+            .aggregate(
+                amount=Sum('remaining_amount'),
+                count=Count('id')
+            )
         )
 
         return {

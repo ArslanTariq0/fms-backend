@@ -28,6 +28,20 @@ class InventoryMixin:
             quantity = item_data['quantity']
             price = item_data.get('price')
 
+            # 🔴 HARD VALIDATION (IMPORTANT)
+            if price is None:
+                raise serializers.ValidationError({
+                    'items': f'Price is required for product "{product.product_name}".'
+                })
+
+            if quantity <= 0:
+                raise serializers.ValidationError({
+                    'items': f'Quantity must be greater than zero for product "{product.product_name}".'
+                })
+
+            price = Decimal(price)
+            quantity = int(quantity)
+
             # Create purchase item
             PurchaseItem.objects.create(
                 purchase=purchase,
@@ -36,21 +50,22 @@ class InventoryMixin:
                 price=price
             )
 
-            # Create ledger entry (PURCHASE - adds to inventory)
+            # Create ledger entry (PURCHASE → adds stock)
             Ledger.objects.create(
                 inventory=purchase.inventory,
                 product=product,
                 purchase=purchase,
-                quantity=quantity,  # Positive for purchase
+                quantity=quantity,
                 unit_price=price,
-                total_price=quantity * price,
-                remaining_quantity=quantity  # FIFO: starts with full quantity
+                total_price=price * quantity,
+                remaining_quantity=quantity
             )
 
-            subtotal += quantity * price
+            subtotal += price * quantity
             affected_products.add(product)
 
         return subtotal, affected_products
+
 
     @staticmethod
     def delete_ledger_entries(purchase):
@@ -58,9 +73,11 @@ class InventoryMixin:
         Delete ledger entries for purchase
         Returns: Set of affected product IDs
         """
-        ledger_entries = Ledger.objects.filter(purchase=purchase).select_related('product')
-        affected_products = {entry.product.id for entry in ledger_entries}
+        ledger_entries = Ledger.objects.filter(
+            purchase=purchase
+        ).select_related('product')
 
+        affected_products = {entry.product.id for entry in ledger_entries}
         ledger_entries.delete()
 
         return affected_products
@@ -208,12 +225,20 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             raise serializers.ValidationError({
                 'discount': 'Discount cannot be negative.'
             })
+        
 
         # Calculate estimated total to validate amount_paid
         estimated_subtotal = sum(
             Decimal(str(item.get('quantity', 0))) * Decimal(str(item.get('price', 0)))
             for item in items
         )
+        # 🚫 Discount cannot exceed subtotal
+        if discount > estimated_subtotal:
+            raise serializers.ValidationError({
+                'discount': f'Discount (Rs.{discount}) cannot be greater than subtotal (Rs.{estimated_subtotal}).'
+            })
+        
+
         estimated_total = max(estimated_subtotal - discount, Decimal('0'))
 
         # Validate partial payment

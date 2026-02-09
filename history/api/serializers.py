@@ -2,7 +2,7 @@ from rest_framework import serializers
 from history.models import SaleHistory,PurchaseHistory
 
 class SaleHistorySerializer(serializers.ModelSerializer):
-    performed_by_name = serializers.CharField(source='performed_by.get_full_name', read_only=True)
+    performed_by_name = serializers.CharField(source='performed_by.username', read_only=True)
     old_customer_name = serializers.SerializerMethodField()
     new_customer_name = serializers.SerializerMethodField()
     old_inventory_name = serializers.SerializerMethodField()
