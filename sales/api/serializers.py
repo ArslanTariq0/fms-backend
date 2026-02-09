@@ -252,6 +252,11 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
             Decimal(str(item.get('quantity', 0))) * Decimal(str(item.get('price', 0)))
             for item in items
         )
+        # 🚫 Discount cannot exceed subtotal
+        if discount > estimated_subtotal:
+            raise serializers.ValidationError({
+                'discount': f'Discount (Rs.{discount}) cannot be greater than subtotal (Rs.{estimated_subtotal}).'
+            })
         estimated_total = max(estimated_subtotal - discount, Decimal('0'))
 
         # Validate partial payment
@@ -317,10 +322,6 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
         sale.save(update_fields=['payment_status'])
 
     def _process_sale_items(self, sale, items_data):
-        """
-        Process sale items with FIFO consumption
-        Returns: (subtotal, affected_products)
-        """
         subtotal = Decimal('0')
         affected_products = set()
 
@@ -329,7 +330,13 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
             quantity = item_data['quantity']
             unit_price = item_data.get('price')
 
-            # Consume stock via FIFO
+            if unit_price is None:
+                raise serializers.ValidationError({
+                    'items': ['Each item must include a valid price.']
+                })
+
+            unit_price = Decimal(unit_price)
+
             cost, consumed = self.consume_stock(
                 product=product,
                 inventory=sale.inventory,
@@ -337,7 +344,6 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
                 quantity=quantity
             )
 
-            # Create sale item with actual cost
             SaleItem.objects.create(
                 sale=sale,
                 product=product,
@@ -345,7 +351,7 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
                 price=unit_price
             )
 
-            subtotal += Decimal(str(consumed)) * Decimal(str(unit_price))
+            subtotal += unit_price * Decimal(consumed)
             affected_products.add(product)
 
         return subtotal, affected_products
