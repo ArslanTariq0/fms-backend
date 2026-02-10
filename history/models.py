@@ -22,8 +22,6 @@ class SaleHistory(models.Model):
     new_inventory = models.CharField(max_length=255, blank=True, null=True)
     old_sale_date = models.DateField(blank=True, null=True)
     new_sale_date = models.DateField(blank=True, null=True)
-    old_payment_method = models.CharField(max_length=20, blank=True, null=True)
-    new_payment_method = models.CharField(max_length=20, blank=True, null=True)
     old_payment_status = models.CharField(max_length=20, blank=True, null=True)
     new_payment_status = models.CharField(max_length=20, blank=True, null=True)
     old_subtotal = models.DecimalField(max_digits=14, decimal_places=2, blank=True, null=True)
