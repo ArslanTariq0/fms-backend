@@ -6,7 +6,7 @@ from history.models import PurchaseHistory
 from django.db import transaction
 from django.db.models import F
 from decimal import Decimal
-
+from django.utils import timezone
 
 # ===================================================================
 # HELPER MIXINS
@@ -187,7 +187,8 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
         required=False,
         write_only=True
     )
-
+    paid_amount = serializers.SerializerMethodField(read_only=True)
+    method_of_payment = serializers.SerializerMethodField(read_only=True)
     class Meta:
         model = Purchase
         fields = [
@@ -198,6 +199,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             'payment_status',
             'subtotal', 'discount', 'total',
             'amount_paid', 'payment_method',
+            'paid_amount', 'method_of_payment',
             'items',
             'created_at', 'updated_at'
         ]
@@ -210,6 +212,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
     def validate(self, attrs):
         """Validate purchase data"""
         payment_status = attrs.get('payment_status')
+        payment_method = attrs.get('payment_method')
         amount_paid = attrs.get('amount_paid')
         items = attrs.get('items', [])
         discount = attrs.get('discount', Decimal('0'))
@@ -259,7 +262,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
                 raise serializers.ValidationError({
                     'amount_paid': f'Amount paid (Rs.{amount_paid}) must be less than total (Rs.{estimated_total}) for PARTIAL payment status. Use FULL payment status instead.'
                 })
-
+        
         # Validate amount_paid doesn't exceed total (for all statuses)
         if amount_paid and amount_paid > estimated_total:
             raise serializers.ValidationError({
@@ -275,6 +278,15 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
                 })
 
         return attrs
+    def get_paid_amount(self, obj):
+        payment = obj.payments.order_by('-id').first()
+        return payment.amount_paid if payment else None
+
+
+    def get_method_of_payment(self, obj):
+        payment = obj.payments.order_by('-id').first()
+        return payment.payment_method if payment else None
+
 
     def _create_automatic_payment(self, purchase, amount_paid, payment_method):
         """Create payment automatically during purchase creation"""
@@ -295,7 +307,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             purchase=purchase,
             payment_date=purchase.purchase_date,
             amount_paid=actual_amount,
-            payment_method=payment_method or PurchasePayment.PaymentMethod.CASH
+            payment_method=payment_method 
         )
 
         # Update purchase status based on actual payment
@@ -456,12 +468,22 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
         """Validate payment data"""
         purchase = attrs.get('purchase') or (self.instance.purchase if self.instance else None)
         amount_paid = attrs.get('amount_paid') or (self.instance.amount_paid if self.instance else None)
+        payment_date = attrs.get('payment_date') or (
+        self.instance.payment_date if self.instance else None
+        )
 
         if not purchase:
             raise serializers.ValidationError({'purchase': 'Purchase is required.'})
 
-        # Block payments for PENDING purchases
-        
+
+            # ❌ Future date not allowed
+        if payment_date:
+            today = timezone.localdate()
+            if payment_date > today:
+                raise serializers.ValidationError({
+                    'payment_date': 'Payment date cannot be in the future.'
+                })
+
 
         # Calculate already paid (excluding current instance)
         existing_payments = purchase.payments.exclude(pk=self.instance.pk) if self.instance else purchase.payments.all()

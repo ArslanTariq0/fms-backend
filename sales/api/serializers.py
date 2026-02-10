@@ -5,6 +5,7 @@ from django.db import transaction
 from decimal import Decimal
 from history.models import SaleHistory
 from inventory.models import Ledger
+from django.utils import timezone
 
 
 # ===================================================================
@@ -141,8 +142,6 @@ class HistoryMixin:
             new_inventory=sale.inventory_id,
             old_sale_date=old_instance.sale_date if old_instance else None,
             new_sale_date=sale.sale_date,
-            old_payment_method=getattr(old_instance, 'payment_method', None) if old_instance else None,
-            new_payment_method=getattr(sale, 'payment_method', None),
             old_payment_status=old_instance.payment_status if old_instance else None,
             new_payment_status=sale.payment_status,
             old_subtotal=float(old_instance.subtotal) if old_instance else None,
@@ -208,6 +207,8 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
         required=False,
         write_only=True
     )
+    paid_amount = serializers.SerializerMethodField(read_only=True)
+    method_of_payment = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Sale
@@ -218,6 +219,7 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
             'sale_date',
             'payment_status',
             'subtotal', 'discount', 'total',
+            'paid_amount', 'method_of_payment',
             'amount_paid', 'payment_method',
             'items',
             'created_at', 'updated_at'
@@ -231,6 +233,7 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
     def validate(self, attrs):
         """Validate sale data"""
         payment_status = attrs.get('payment_status')
+        payment_method = attrs.get('payment_method')
         amount_paid = attrs.get('amount_paid')
         items = attrs.get('items', [])
         discount = attrs.get('discount', Decimal('0'))
@@ -261,7 +264,7 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
 
         if estimated_total == 0:
             raise serializers.ValidationError({
-            '__all__': 'Cannot create a purchase with total amount of zero.'
+            '__all__': 'Cannot create a sale with total amount of zero.'
             })
 
         # Validate partial payment
@@ -292,8 +295,31 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
                     'amount_paid': f'For FULL payment status, amount paid must equal total (Rs.{estimated_total}). '
                                    f'Either set amount_paid to {estimated_total} or use PARTIAL status.'
                 })
+            
+        # PARTIAL
+        if payment_status == Sale.PaymentStatus.PARTIAL:
+            if not payment_method:
+                raise serializers.ValidationError({
+                    'payment_method': 'Payment method is required for PARTIAL payment.'
+                })
+
+        # FULL
+        if payment_status == Sale.PaymentStatus.FULL:
+            if not payment_method:
+                raise serializers.ValidationError({
+                    'payment_method': 'Payment method is required for FULL payment.'
+                })
+           
 
         return attrs
+    def get_paid_amount(self, obj):
+        payment = obj.payments.order_by('-id').first()
+        return payment.amount_paid if payment else None
+
+
+    def get_method_of_payment(self, obj):
+        payment = obj.payments.order_by('-id').first()
+        return payment.payment_method if payment else None
 
     def _create_automatic_payment(self, sale, amount_paid, payment_method):
         """Create payment automatically during sale creation"""
@@ -314,7 +340,7 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
             sale=sale,
             payment_date=sale.sale_date,
             amount_paid=actual_amount,
-            payment_method=payment_method or SalePayment.PaymentMethod.CASH
+            payment_method=payment_method 
         )
 
         # Update sale status based on actual payment
@@ -501,12 +527,20 @@ class SalePaymentSerializer(serializers.ModelSerializer):
         """Validate payment data"""
         sale = attrs.get('sale') or (self.instance.sale if self.instance else None)
         amount_paid = attrs.get('amount_paid') or (self.instance.amount_paid if self.instance else None)
+        payment_date = attrs.get('payment_date') or (
+        self.instance.payment_date if self.instance else None
+        )
 
         if not sale:
             raise serializers.ValidationError({'sale': 'Sale is required.'})
 
-        # Block payments for PENDING sales
-        
+            # ❌ Future date not allowed
+        if payment_date:
+            today = timezone.localdate()
+            if payment_date > today:
+                raise serializers.ValidationError({
+                    'payment_date': 'Payment date cannot be in the future.'
+                })
 
         # Calculate already paid (excluding current instance)
         existing_payments = sale.payments.exclude(pk=self.instance.pk) if self.instance else sale.payments.all()
