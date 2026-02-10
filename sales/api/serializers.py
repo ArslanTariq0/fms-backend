@@ -432,6 +432,17 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
         """Update existing sale with FIFO re-calculation"""
+
+        # 🚫 BLOCK PAYMENT-RELATED UPDATES
+        forbidden_fields = {'amount_paid', 'payment_method', 'payment_status'}
+        attempted_fields = forbidden_fields.intersection(validated_data.keys())
+
+        if attempted_fields:
+            raise serializers.ValidationError({
+                'payment': 'Payment details (amount paid, payment method, payment status) '
+                        'cannot be updated from sale update.'
+            })
+
         request = self.context.get('request')
         user = request.user if request and hasattr(request, 'user') else None
 
@@ -443,8 +454,6 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
 
         # Extract nested data
         items_data = validated_data.pop('items', None)
-        validated_data.pop('amount_paid', None)  # Ignore on update
-        validated_data.pop('payment_method', None)
 
         # Restore stock from previous sale
         old_products = self.restore_stock(instance)
@@ -452,7 +461,7 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
         # Delete old items
         instance.items.all().delete()
 
-        # Update sale fields
+        # Update sale fields (SAFE FIELDS ONLY)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
 
