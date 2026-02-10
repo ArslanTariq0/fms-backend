@@ -364,6 +364,17 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
     @transaction.atomic
     def update(self, instance, validated_data):
         """Update existing purchase (only if not consumed)"""
+
+        # 🚫 BLOCK PAYMENT-RELATED UPDATES
+        forbidden_fields = {'amount_paid', 'payment_method', 'payment_status'}
+        attempted_fields = forbidden_fields.intersection(validated_data.keys())
+
+        if attempted_fields:
+            raise serializers.ValidationError({
+                'payment': 'Payment details (amount paid, payment method, payment status) '
+                        'cannot be updated from purchase update.'
+            })
+
         request = self.context.get('request')
         user = request.user if request and hasattr(request, 'user') else None
 
@@ -384,8 +395,6 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
 
         # Extract nested data
         items_data = validated_data.pop('items', None)
-        validated_data.pop('amount_paid', None)  # Ignore on update
-        validated_data.pop('payment_method', None)
 
         # Get old products before deletion
         old_products = self.delete_ledger_entries(instance)
@@ -393,7 +402,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
         # Delete old items
         instance.items.all().delete()
 
-        # Update purchase fields
+        # Update purchase fields (SAFE FIELDS ONLY)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
 
