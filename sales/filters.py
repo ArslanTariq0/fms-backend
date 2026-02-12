@@ -12,7 +12,7 @@ class SaleApiFilter(filters.FilterSet):
     inventory = filters.NumberFilter(field_name='inventory_id')
 
     #PAYMENT FILTERS
-    payment_method = filters.CharFilter(field_name='payment_method',lookup_expr='exact')
+    payment_method = filters.CharFilter(field_name='payments__payment_method',lookup_expr='exact')
     payment_status = filters.CharFilter(field_name='payment_status',lookup_expr='exact')
 
     #DATE FILTERS
