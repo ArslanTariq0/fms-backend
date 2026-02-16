@@ -1,20 +1,39 @@
 from django_filters import rest_framework as filters
-from django.db.models import Q, Count
+from django.db.models import Q
 from django.utils import timezone
 from datetime import timedelta
 from purchase.models import Purchase
 
+
+# 🔥 Custom IN filter for multiple values
+class NumberInFilter(filters.BaseInFilter, filters.NumberFilter):
+    pass
+
+
 class PurchaseApiFilter(filters.FilterSet):
-    # --- BASIC FK FILTERS ---
-    supplier = filters.NumberFilter(field_name='supplier_id')
-    inventory = filters.NumberFilter(field_name='inventory_id')
 
-    # --- PAYMENT FILTERS ---
-    payment_method = filters.CharFilter(field_name='payments__payment_method', lookup_expr='exact')
-    payment_status = filters.CharFilter(field_name='payment_status', lookup_expr='exact')
+    # ---------------------------
+    # BASIC FK FILTERS (MULTIPLE)
+    # ---------------------------
+    supplier = NumberInFilter(field_name='supplier_id', lookup_expr='in')
+    inventory = NumberInFilter(field_name='inventory_id', lookup_expr='in')
+    product = NumberInFilter(field_name='items__product_id', lookup_expr='in')
 
-    # --- DATE FILTERS (use created_at internally) ---
-    
+    # ---------------------------
+    # PAYMENT FILTERS
+    # ---------------------------
+    payment_method = filters.CharFilter(
+        field_name='payments__payment_method',
+        lookup_expr='exact'
+    )
+    payment_status = filters.CharFilter(
+        field_name='payment_status',
+        lookup_expr='exact'
+    )
+
+    # ---------------------------
+    # DATE FILTERS
+    # ---------------------------
     purchase_date = filters.DateFilter(
         field_name='purchase_date',
         lookup_expr='exact',
@@ -35,20 +54,31 @@ class PurchaseApiFilter(filters.FilterSet):
     this_week = filters.BooleanFilter(method='filter_this_week', label="This Week Purchases")
     this_month = filters.BooleanFilter(method='filter_this_month', label="This Month Purchases")
 
-    # --- AMOUNT FILTERS ---
+    # ---------------------------
+    # AMOUNT FILTERS
+    # ---------------------------
     min_total = filters.NumberFilter(field_name='total', lookup_expr='gte')
     max_total = filters.NumberFilter(field_name='total', lookup_expr='lte')
     min_subtotal = filters.NumberFilter(field_name='subtotal', lookup_expr='gte')
     max_subtotal = filters.NumberFilter(field_name='subtotal', lookup_expr='lte')
 
-    # --- GLOBAL SEARCH ---
-    search = filters.CharFilter(method='filter_by_search', label="Search (supplier / inventory)")
+    # ---------------------------
+    # GLOBAL SEARCH
+    # ---------------------------
+    search = filters.CharFilter(
+        method='filter_by_search',
+        label="Search (supplier / inventory)"
+    )
 
-    # --- HELPER METHOD ---
+    # ---------------------------
+    # HELPER
+    # ---------------------------
     def _is_true(self, value):
         return str(value).lower() in ['true', '1', 'yes']
 
-    # --- TODAY / THIS WEEK / THIS MONTH FILTERS ---
+    # ---------------------------
+    # DATE SHORTCUT FILTERS
+    # ---------------------------
     def filter_today(self, queryset, name, value):
         if not self._is_true(value):
             return queryset
@@ -67,21 +97,31 @@ class PurchaseApiFilter(filters.FilterSet):
         if not self._is_true(value):
             return queryset
         today = timezone.localdate()
-        return queryset.filter(created_at__year=today.year, created_at__month=today.month)
+        return queryset.filter(
+            created_at__year=today.year,
+            created_at__month=today.month
+        )
 
-    # --- GLOBAL SEARCH IMPLEMENTATION ---
+    # ---------------------------
+    # SEARCH
+    # ---------------------------
     def filter_by_search(self, queryset, name, value):
         if not value:
             return queryset
         return queryset.filter(
             Q(supplier__name__icontains=value) |
             Q(inventory__inventory_name__icontains=value)
-        ).distinct()
+        )
+
+    # 🔥 IMPORTANT: Prevent duplicates (because of items__product & payments)
+    @property
+    def qs(self):
+        return super().qs.distinct()
 
     class Meta:
         model = Purchase
         fields = [
-            'supplier', 'inventory',
+            'supplier', 'inventory', 'product',
             'payment_method', 'payment_status',
             'purchase_date', 'purchase_date_from', 'purchase_date_to',
             'today', 'this_week', 'this_month',
