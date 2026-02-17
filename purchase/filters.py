@@ -5,8 +5,11 @@ from datetime import timedelta
 from purchase.models import Purchase
 
 
-# 🔥 Custom IN filter for multiple values
+# 🔥 Custom IN filters
 class NumberInFilter(filters.BaseInFilter, filters.NumberFilter):
+    pass
+
+class CharInFilter(filters.BaseInFilter, filters.CharFilter):
     pass
 
 
@@ -20,15 +23,15 @@ class PurchaseApiFilter(filters.FilterSet):
     product = NumberInFilter(field_name='items__product_id', lookup_expr='in')
 
     # ---------------------------
-    # PAYMENT FILTERS
+    # PAYMENT FILTERS (MULTIPLE)
     # ---------------------------
-    payment_method = filters.CharFilter(
+    payment_method = CharInFilter(
         field_name='payments__payment_method',
-        lookup_expr='exact'
+        lookup_expr='in'
     )
-    payment_status = filters.CharFilter(
+    payment_status = CharInFilter(
         field_name='payment_status',
-        lookup_expr='exact'
+        lookup_expr='in'
     )
 
     # ---------------------------

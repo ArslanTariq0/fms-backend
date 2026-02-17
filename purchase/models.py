@@ -8,6 +8,8 @@ from supplier.models import Supplier
 from decimal import Decimal
 
 
+
+
 class Purchase(WithTimeStamps):
     """
     Purchase transaction model representing supplier purchases
@@ -58,6 +60,12 @@ class Purchase(WithTimeStamps):
         validators=[MinValueValidator(0)],
         verbose_name="Total Amount (after discount)"
     )
+    invoice_number = models.CharField(
+        max_length=100,
+        blank=True,
+        null=True,
+        verbose_name="Invoice Number"
+    )
 
     class Meta:
         verbose_name = "Purchase"
@@ -97,6 +105,33 @@ class Purchase(WithTimeStamps):
                 'total': 'Total amount cannot be negative.'
             })
 
+
+class PurchaseAttachment(WithTimeStamps):
+    """
+    Attachments for Purchase (Invoices, Documents, Images, etc.)
+    """
+
+    purchase = models.ForeignKey(
+        Purchase,
+        on_delete=models.CASCADE,
+        related_name='attachments'
+    )
+
+    file = models.FileField(
+        upload_to='purchase_attachments/',
+        verbose_name="Attachment File",
+        null=True,
+        blank=True
+    )
+
+    class Meta:
+        verbose_name = "Purchase Attachment"
+        verbose_name_plural = "Purchase Attachments"
+        ordering = ['-id']
+
+    def __str__(self):
+        return f"Attachment for Purchase #{self.purchase_id}"
+    
 
 class PurchaseItem(models.Model):
     """

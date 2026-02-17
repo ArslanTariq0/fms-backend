@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from purchase.models import Purchase, PurchaseItem, PurchasePayment
+from purchase.models import Purchase, PurchaseItem, PurchasePayment,PurchaseAttachment
 from product.models import Product
 from inventory.models import Ledger
 from history.models import PurchaseHistory
@@ -162,6 +162,42 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
         return value
 
 
+class PurchaseAttachmentSerializer(serializers.ModelSerializer):
+    """Serializer for Purchase Attachments"""
+
+    class Meta:
+        model = PurchaseAttachment
+        fields = [
+            'id',
+            'purchase',
+            'file',
+            'created_at',
+            'updated_at',
+        ]
+        read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def update(self, instance, validated_data):
+        file = validated_data.get('file', None)
+        if file is None:
+            instance.file.delete(save=False)  # remove old file
+        return super().update(instance, validated_data)
+    
+    def validate(self, attrs):
+        """
+        Ensure that file is provided on creation.
+        On update, file can be null/omitted.
+        """
+        # Check if creating or updating
+        if self.instance is None:
+            # Creation: file is required
+            if 'file' not in attrs or not attrs.get('file'):
+                raise serializers.ValidationError({
+                    'file': 'This field is required when creating an attachment.'
+                })
+        # Update: allow file to be null / omitted
+        return attrs
+
+
 # ===================================================================
 # PURCHASE SERIALIZER (CREATE/UPDATE)
 # ===================================================================
@@ -189,6 +225,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
     )
     paid_amount = serializers.SerializerMethodField(read_only=True)
     method_of_payment = serializers.SerializerMethodField(read_only=True)
+    invoice_number = serializers.CharField(required=False,allow_blank=True,allow_null=True)
     class Meta:
         model = Purchase
         fields = [
@@ -200,6 +237,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             'subtotal', 'discount', 'total',
             'amount_paid', 'payment_method',
             'paid_amount', 'method_of_payment',
+            'invoice_number',
             'items',
             'created_at', 'updated_at'
         ]

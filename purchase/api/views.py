@@ -5,11 +5,12 @@ from django.db.models import Prefetch, Sum, Q
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter
 
-from purchase.models import Purchase, PurchasePayment, PurchaseItem
+from purchase.models import Purchase, PurchasePayment, PurchaseItem,PurchaseAttachment
 from .serializers import (
     PurchaseSerializer,
     PurchasePaymentSerializer,
-    PurchaseDetailSerializer
+    PurchaseDetailSerializer,
+    PurchaseAttachmentSerializer
 )
 from purchase.filters import PurchaseApiFilter
 
@@ -175,6 +176,24 @@ class PurchaseViewSet(viewsets.ModelViewSet):
         # Delete the purchase
         return super().destroy(request, *args, **kwargs)
 
+class PurchaseAttachmentViewSet(viewsets.ModelViewSet):
+    """
+    API endpoint for managing purchase attachments
+    """
+    queryset = PurchaseAttachment.objects.all().order_by('-id')
+    serializer_class = PurchaseAttachmentSerializer
+     # Adjust permissions as needed
+
+    def get_queryset(self):
+        """
+        Optionally filter attachments by purchase ID via query param:
+        ?purchase=5
+        """
+        queryset = super().get_queryset()
+        purchase_id = self.request.query_params.get('purchase')
+        if purchase_id:
+            queryset = queryset.filter(purchase_id=purchase_id)
+        return queryset
 
 class PurchasePaymentViewSet(viewsets.ModelViewSet):
     """
