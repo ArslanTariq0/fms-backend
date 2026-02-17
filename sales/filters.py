@@ -6,8 +6,11 @@ from sales.models import Sale
 from datetime import timedelta
 
 
-# 🔥 Custom IN filter for multiple values
+# 🔥 Custom IN filters
 class NumberInFilter(filters.BaseInFilter, filters.NumberFilter):
+    pass
+
+class CharInFilter(filters.BaseInFilter, filters.CharFilter):
     pass
 
 
@@ -21,15 +24,15 @@ class SaleApiFilter(filters.FilterSet):
     product = NumberInFilter(field_name='items__product_id', lookup_expr='in')
 
     # ---------------------------
-    # PAYMENT FILTERS
+    # PAYMENT FILTERS (MULTIPLE)
     # ---------------------------
-    payment_method = filters.CharFilter(
+    payment_method = CharInFilter(
         field_name='payments__payment_method',
-        lookup_expr='exact'
+        lookup_expr='in'
     )
-    payment_status = filters.CharFilter(
+    payment_status = CharInFilter(
         field_name='payment_status',
-        lookup_expr='exact'
+        lookup_expr='in'
     )
 
     # ---------------------------
@@ -114,7 +117,7 @@ class SaleApiFilter(filters.FilterSet):
             Q(inventory__inventory_name__icontains=value)
         )
 
-    # 🔥 VERY IMPORTANT (avoid duplicates because of items__product)
+    # 🔥 VERY IMPORTANT: Prevent duplicates (because of items__product & payments)
     @property
     def qs(self):
         return super().qs.distinct()
@@ -126,4 +129,5 @@ class SaleApiFilter(filters.FilterSet):
             'payment_method', 'payment_status',
             'sale_date', 'sale_date_from', 'sale_date_to',
             'today', 'this_week', 'this_month',
+            'min_total', 'max_total', 'min_subtotal', 'max_subtotal',
         ]
