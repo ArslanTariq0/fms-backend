@@ -119,7 +119,9 @@ class PurchaseAttachment(WithTimeStamps):
 
     file = models.FileField(
         upload_to='purchase_attachments/',
-        verbose_name="Attachment File"
+        verbose_name="Attachment File",
+        null=True,
+        blank=True
     )
 
     class Meta:
