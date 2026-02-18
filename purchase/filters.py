@@ -21,6 +21,9 @@ class PurchaseApiFilter(filters.FilterSet):
     supplier = NumberInFilter(field_name='supplier_id', lookup_expr='in')
     inventory = NumberInFilter(field_name='inventory_id', lookup_expr='in')
     product = NumberInFilter(field_name='items__product_id', lookup_expr='in')
+    invoice_number = filters.CharFilter(
+        field_name='invoice_number',
+        )
 
     # ---------------------------
     # PAYMENT FILTERS (MULTIPLE)
@@ -125,7 +128,7 @@ class PurchaseApiFilter(filters.FilterSet):
         model = Purchase
         fields = [
             'supplier', 'inventory', 'product',
-            'payment_method', 'payment_status',
+            'payment_method', 'payment_status','invoice_number',
             'purchase_date', 'purchase_date_from', 'purchase_date_to',
             'today', 'this_week', 'this_month',
             'min_total', 'max_total', 'min_subtotal', 'max_subtotal',

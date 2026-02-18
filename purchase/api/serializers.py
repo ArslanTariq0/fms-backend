@@ -164,7 +164,10 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
 
 class PurchaseAttachmentSerializer(serializers.ModelSerializer):
     """Serializer for Purchase Attachments"""
-
+    purchase = serializers.PrimaryKeyRelatedField(
+        queryset=Purchase.objects.all(),
+        required=False   # 👈 NOT required always
+    )
     class Meta:
         model = PurchaseAttachment
         fields = [
@@ -187,6 +190,10 @@ class PurchaseAttachmentSerializer(serializers.ModelSerializer):
         Ensure that file is provided on creation.
         On update, file can be null/omitted.
         """
+        if not self.parent and not attrs.get('purchase'):
+            raise serializers.ValidationError({
+                'purchase': 'This field is required.'
+            })
         # Check if creating or updating
         if self.instance is None:
             # Creation: file is required
@@ -210,7 +217,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
     items = PurchaseItemSerializer(many=True)
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
-
+    
     # Optional fields for automatic payment creation
     amount_paid = serializers.DecimalField(
         max_digits=14,
@@ -226,6 +233,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
     paid_amount = serializers.SerializerMethodField(read_only=True)
     method_of_payment = serializers.SerializerMethodField(read_only=True)
     invoice_number = serializers.CharField(required=False,allow_blank=True,allow_null=True)
+    attachments = PurchaseAttachmentSerializer(many=True, required=False)
     class Meta:
         model = Purchase
         fields = [
@@ -233,12 +241,13 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             'supplier', 'supplier_name',
             'inventory', 'inventory_name',
             'purchase_date',
-            'payment_status',
+            'payment_status','attachments',
             'subtotal', 'discount', 'total',
             'amount_paid', 'payment_method',
             'paid_amount', 'method_of_payment',
             'invoice_number',
             'items',
+            'attachments',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
@@ -365,6 +374,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
 
         # Extract nested data
         items_data = validated_data.pop('items')
+        attachments_data = validated_data.pop('attachments', [])
         amount_paid = validated_data.pop('amount_paid', None)
         payment_method = validated_data.pop('payment_method', None)
 
@@ -378,6 +388,12 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
         purchase.subtotal = subtotal
         purchase.total = subtotal - purchase.discount
         purchase.save(update_fields=['subtotal', 'total'])
+        # ✅ Create attachments
+        for attachment in attachments_data:
+            PurchaseAttachment.objects.create(
+                purchase=purchase,
+                file=attachment.get('file')
+            )
 
         # Create automatic payment if needed
         self._create_automatic_payment(purchase, amount_paid, payment_method)
@@ -433,6 +449,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
 
         # Extract nested data
         items_data = validated_data.pop('items', None)
+        attachments_data = validated_data.pop('attachments', None)
 
         # Get old products before deletion
         old_products = self.delete_ledger_entries(instance)
@@ -452,6 +469,20 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             instance.total = subtotal - instance.discount
 
         instance.save()
+
+
+        if attachments_data is not None:
+            # Delete old attachments (and files)
+            for attachment in instance.attachments.all():
+                attachment.file.delete(save=False)
+            instance.attachments.all().delete()
+
+            # Create new attachments
+            for attachment in attachments_data:
+                PurchaseAttachment.objects.create(
+                    purchase=instance,
+                    file=attachment.get('file')
+                )
 
         # Recalculate quantities for all affected products
         all_affected = old_products | {p.id for p in new_products}
@@ -586,7 +617,7 @@ class PurchaseDetailSerializer(serializers.ModelSerializer):
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
     items = PurchaseItemSerializer(many=True, read_only=True)
     payments = PurchasePaymentSerializer(many=True, read_only=True)
-
+    attachments = PurchaseAttachmentSerializer(many=True, read_only=True)
     total_paid = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
 
@@ -598,6 +629,7 @@ class PurchaseDetailSerializer(serializers.ModelSerializer):
             'inventory', 'inventory_name',
             'purchase_date',
             'payment_status',
+            'attachments',
             'subtotal', 'discount', 'total',
             'total_paid', 'remaining_amount',
             'items',
