@@ -23,6 +23,7 @@ class PurchaseApiFilter(filters.FilterSet):
     product = NumberInFilter(field_name='items__product_id', lookup_expr='in')
     invoice_number = filters.CharFilter(
         field_name='invoice_number',
+        lookup_expr='icontains',
         )
 
     # ---------------------------
