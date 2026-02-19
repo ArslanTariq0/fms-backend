@@ -73,7 +73,7 @@ ROOT_URLCONF = "fms_backend.urls"
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [],  # optional
+        "DIRS": ['templates'],  # optional
         "APP_DIRS": True,
         "OPTIONS": {
             "context_processors": [
