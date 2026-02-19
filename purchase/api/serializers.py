@@ -208,16 +208,18 @@ class PurchaseAttachmentSerializer(serializers.ModelSerializer):
 # ===================================================================
 # PURCHASE SERIALIZER (CREATE/UPDATE)
 # ===================================================================
+# purchase/serializers.py
+
 class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializer):
     """
     Main serializer for creating and updating purchases
     Handles inventory ledger creation and automatic payment creation
     """
 
-    items = PurchaseItemSerializer(many=True)
+    items = serializers.JSONField(write_only=True)  # Change this to JSONField
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
-    
+
     # Optional fields for automatic payment creation
     amount_paid = serializers.DecimalField(
         max_digits=14,
@@ -232,8 +234,9 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
     )
     paid_amount = serializers.SerializerMethodField(read_only=True)
     method_of_payment = serializers.SerializerMethodField(read_only=True)
-    invoice_number = serializers.CharField(required=False,allow_blank=True,allow_null=True)
-    attachments = PurchaseAttachmentSerializer(many=True, required=False)
+    invoice_number = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    attachments = PurchaseAttachmentSerializer(many=True, required=False, read_only=True)
+
     class Meta:
         model = Purchase
         fields = [
@@ -241,7 +244,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             'supplier', 'supplier_name',
             'inventory', 'inventory_name',
             'purchase_date',
-            'payment_status','attachments',
+            'payment_status', 'attachments',
             'subtotal', 'discount', 'total',
             'amount_paid', 'payment_method',
             'paid_amount', 'method_of_payment',
@@ -256,6 +259,72 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             'created_at', 'updated_at'
         ]
 
+    def to_representation(self, instance):
+        """Custom representation for read operations"""
+        representation = super().to_representation(instance)
+        # Add items with full details for read operations
+        representation['items'] = PurchaseItemSerializer(
+            instance.items.all(),
+            many=True
+        ).data
+        return representation
+
+    def validate_items(self, value):
+        """Validate items field - handles both JSON string and parsed list"""
+        # If it's a string (from FormData), parse it
+        if isinstance(value, str):
+            import json
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                raise serializers.ValidationError("Invalid JSON format for items")
+
+        # Ensure it's a list
+        if not isinstance(value, list):
+            raise serializers.ValidationError("Items must be a list")
+
+        if len(value) == 0:
+            raise serializers.ValidationError("At least one item is required")
+
+        # Validate each item
+        for idx, item in enumerate(value):
+            if not isinstance(item, dict):
+                raise serializers.ValidationError(f"Item {idx} must be an object")
+
+            # Check required fields
+            if 'product' not in item:
+                raise serializers.ValidationError(f"Item {idx}: product is required")
+            if 'quantity' not in item:
+                raise serializers.ValidationError(f"Item {idx}: quantity is required")
+            if 'price' not in item:
+                raise serializers.ValidationError(f"Item {idx}: price is required")
+
+            # Validate types and values
+            try:
+                product_id = int(item['product'])
+                quantity = int(item['quantity'])
+                price = Decimal(str(item['price']))
+
+                if quantity <= 0:
+                    raise serializers.ValidationError(f"Item {idx}: quantity must be greater than zero")
+                if price < 0:
+                    raise serializers.ValidationError(f"Item {idx}: price cannot be negative")
+
+                # Check if product exists
+                from product.models import Product
+                if not Product.objects.filter(id=product_id).exists():
+                    raise serializers.ValidationError(f"Item {idx}: product with id {product_id} does not exist")
+
+                # Update item with validated values
+                item['product'] = product_id
+                item['quantity'] = quantity
+                item['price'] = price
+
+            except (ValueError, TypeError) as e:
+                raise serializers.ValidationError(f"Item {idx}: invalid data format - {str(e)}")
+
+        return value
+
     def validate(self, attrs):
         """Validate purchase data"""
         payment_status = attrs.get('payment_status')
@@ -264,7 +333,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
         items = attrs.get('items', [])
         discount = attrs.get('discount', Decimal('0'))
 
-        # Validate items exist
+        # Validate items exist (already validated in validate_items)
         if not items:
             raise serializers.ValidationError({
                 'items': 'At least one item is required.'
@@ -275,24 +344,23 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             raise serializers.ValidationError({
                 'discount': 'Discount cannot be negative.'
             })
-        
 
         # Calculate estimated total to validate amount_paid
         estimated_subtotal = sum(
             Decimal(str(item.get('quantity', 0))) * Decimal(str(item.get('price', 0)))
             for item in items
         )
-        # 🚫 Discount cannot exceed subtotal
+
+        # Discount cannot exceed subtotal
         if discount > estimated_subtotal:
             raise serializers.ValidationError({
                 'discount': f'Discount (Rs.{discount}) cannot be greater than subtotal (Rs.{estimated_subtotal}).'
             })
-        
 
         estimated_total = max(estimated_subtotal - discount, Decimal('0'))
         if estimated_total == 0:
             raise serializers.ValidationError({
-            '__all__': 'Cannot create a purchase with total amount of zero.'
+                '__all__': 'Cannot create a purchase with total amount of zero.'
             })
 
         # Validate partial payment
@@ -309,7 +377,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
                 raise serializers.ValidationError({
                     'amount_paid': f'Amount paid (Rs.{amount_paid}) must be less than total (Rs.{estimated_total}) for PARTIAL payment status. Use FULL payment status instead.'
                 })
-        
+
         # Validate amount_paid doesn't exceed total (for all statuses)
         if amount_paid and amount_paid > estimated_total:
             raise serializers.ValidationError({
@@ -325,15 +393,14 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
                 })
 
         return attrs
+
     def get_paid_amount(self, obj):
         payment = obj.payments.order_by('-id').first()
         return payment.amount_paid if payment else None
 
-
     def get_method_of_payment(self, obj):
         payment = obj.payments.order_by('-id').first()
         return payment.payment_method if payment else None
-
 
     def _create_automatic_payment(self, purchase, amount_paid, payment_method):
         """Create payment automatically during purchase creation"""
@@ -354,7 +421,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             purchase=purchase,
             payment_date=purchase.purchase_date,
             amount_paid=actual_amount,
-            payment_method=payment_method 
+            payment_method=payment_method
         )
 
         # Update purchase status based on actual payment
@@ -368,32 +435,53 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
 
     @transaction.atomic
     def create(self, validated_data):
-        """Create new purchase with inventory ledger entries"""
+        """Create new purchase with inventory ledger entries and attachments"""
         request = self.context.get('request')
         user = request.user if request and hasattr(request, 'user') else None
 
         # Extract nested data
         items_data = validated_data.pop('items')
-        attachments_data = validated_data.pop('attachments', [])
         amount_paid = validated_data.pop('amount_paid', None)
         payment_method = validated_data.pop('payment_method', None)
 
         # Create purchase instance
         purchase = Purchase.objects.create(**validated_data)
 
+        # Process items - convert to proper format for create_ledger_entries
+        processed_items = []
+        for item in items_data:
+            from product.models import Product
+            product = Product.objects.get(id=item['product'])
+            processed_items.append({
+                'product': product,
+                'quantity': item['quantity'],
+                'price': item['price']
+            })
+
         # Create ledger entries and get subtotal
-        subtotal, affected_products = self.create_ledger_entries(purchase, items_data)
+        subtotal, affected_products = self.create_ledger_entries(purchase, processed_items)
 
         # Update purchase totals
         purchase.subtotal = subtotal
         purchase.total = subtotal - purchase.discount
         purchase.save(update_fields=['subtotal', 'total'])
-        # ✅ Create attachments
-        for attachment in attachments_data:
-            PurchaseAttachment.objects.create(
-                purchase=purchase,
-                file=attachment.get('file')
-            )
+
+        # Handle attachments from request FILES
+        if request and hasattr(request, 'FILES'):
+            files = request.FILES
+            attachment_files = []
+
+            # Collect all attachment files (handles both array and single file patterns)
+            for key in files.keys():
+                if 'attachment' in key.lower():
+                    attachment_files.append(files[key])
+
+            # Create attachment records
+            for file in attachment_files:
+                PurchaseAttachment.objects.create(
+                    purchase=purchase,
+                    file=file
+                )
 
         # Create automatic payment if needed
         self._create_automatic_payment(purchase, amount_paid, payment_method)
@@ -415,18 +503,20 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
 
         return purchase
 
+    # purchase/serializers.py
+
     @transaction.atomic
     def update(self, instance, validated_data):
         """Update existing purchase (only if not consumed)"""
 
-        # 🚫 BLOCK PAYMENT-RELATED UPDATES
+        # Block payment-related updates
         forbidden_fields = {'amount_paid', 'payment_method', 'payment_status'}
         attempted_fields = forbidden_fields.intersection(validated_data.keys())
 
         if attempted_fields:
             raise serializers.ValidationError({
                 'payment': 'Payment details (amount paid, payment method, payment status) '
-                        'cannot be updated from purchase update.'
+                           'cannot be updated from purchase update.'
             })
 
         request = self.context.get('request')
@@ -449,7 +539,6 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
 
         # Extract nested data
         items_data = validated_data.pop('items', None)
-        attachments_data = validated_data.pop('attachments', None)
 
         # Get old products before deletion
         old_products = self.delete_ledger_entries(instance)
@@ -464,30 +553,46 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
         # Process new items
         new_products = set()
         if items_data:
-            subtotal, new_products = self.create_ledger_entries(instance, items_data)
+            processed_items = []
+            for item in items_data:
+                from product.models import Product
+                product = Product.objects.get(id=item['product'])
+                processed_items.append({
+                    'product': product,
+                    'quantity': item['quantity'],
+                    'price': item['price']
+                })
+
+            subtotal, new_products = self.create_ledger_entries(instance, processed_items)
             instance.subtotal = subtotal
             instance.total = subtotal - instance.discount
 
         instance.save()
 
+        # ============================================
+        # Handle NEW attachments from request FILES
+        # ============================================
+        if request and hasattr(request, 'FILES'):
+            files = request.FILES
+            attachment_files = []
 
-        if attachments_data is not None:
-            # Delete old attachments (and files)
-            for attachment in instance.attachments.all():
-                attachment.file.delete(save=False)
-            instance.attachments.all().delete()
+            # Collect all attachment files (handles both array and single file patterns)
+            for key in files.keys():
+                if 'attachment' in key.lower():
+                    attachment_files.append(files[key])
 
-            # Create new attachments
-            for attachment in attachments_data:
+            # Create NEW attachment records (don't delete existing ones)
+            for file in attachment_files:
                 PurchaseAttachment.objects.create(
                     purchase=instance,
-                    file=attachment.get('file')
+                    file=file
                 )
 
         # Recalculate quantities for all affected products
         all_affected = old_products | {p.id for p in new_products}
         for product_id in all_affected:
             try:
+                from product.models import Product
                 product = Product.objects.get(id=product_id)
                 Ledger.recalculate_product_quantity(product)
             except Product.DoesNotExist:
@@ -506,7 +611,6 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
         )
 
         return instance
-
 
 # ===================================================================
 # PURCHASE PAYMENT SERIALIZER

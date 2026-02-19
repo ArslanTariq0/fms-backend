@@ -3,7 +3,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.db.models import Prefetch, Sum, Q
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework.parsers import MultiPartParser, FormParser
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.filters import OrderingFilter
 
 from purchase.models import Purchase, PurchasePayment, PurchaseItem,PurchaseAttachment
@@ -29,7 +29,7 @@ class PurchaseViewSet(viewsets.ModelViewSet):
 
     serializer_class = PurchaseSerializer
     filter_backends = [DjangoFilterBackend, OrderingFilter]
-    parser_classes = [MultiPartParser, FormParser]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
     filterset_class = PurchaseApiFilter
     ordering_fields = [
         'id', 'purchase_date', 'total', 'supplier__name',
