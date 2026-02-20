@@ -236,6 +236,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
     method_of_payment = serializers.SerializerMethodField(read_only=True)
     invoice_number = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     attachments = PurchaseAttachmentSerializer(many=True, required=False, read_only=True)
+    is_consumed = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Purchase
@@ -251,6 +252,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             'invoice_number',
             'items',
             'attachments',
+            'is_consumed',
             'created_at', 'updated_at'
         ]
         read_only_fields = [
@@ -432,6 +434,13 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
             purchase.payment_status = Purchase.PaymentStatus.PARTIAL
 
         purchase.save(update_fields=['payment_status'])
+
+    def get_is_consumed(self, obj):
+        from django.db.models import F
+        return Ledger.objects.filter(
+            purchase=obj,
+            remaining_quantity__lt=F('quantity')
+        ).exists()
 
     @transaction.atomic
     def create(self, validated_data):
