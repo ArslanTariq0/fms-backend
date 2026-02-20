@@ -2,7 +2,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
-from django.db.models import Sum, Count, F, Q, Avg, Max, Min,DecimalField,ExpressionWrapper
+from django.db.models import Sum, Count, F, Q, Avg, Max, Min, DecimalField, ExpressionWrapper
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from datetime import timedelta, date
@@ -13,6 +13,7 @@ from product.models import Product
 from inventory.models import Ledger, Inventory
 from customer.models import Customer
 from supplier.models import Supplier
+from utils.helpers import get_net_profit
 from .serializers import (
     DashboardDataSerializer,
     RecentSaleSerializer,
@@ -51,6 +52,8 @@ class DashboardAPIView(APIView):
         """Calculate KPI metrics"""
         today = timezone.now().date()
         yesterday = today - timedelta(days=1)
+        first_day_of_month = today.replace(day=1)
+        first_day_of_year = today.replace(month=1, day=1)
 
         # Today's sales
         todays_sales = Sale.objects.filter(
@@ -99,6 +102,43 @@ class DashboardAPIView(APIView):
             )
         )
 
+        # ── Overall Net Profit (all time) ────────────────────────────────────
+        overall_revenue = Sale.objects.aggregate(
+            total=Sum('total')
+        )['total'] or Decimal('0')
+
+        overall_cogs = Ledger.objects.filter(
+            quantity__lt=0
+        ).aggregate(total=Sum('total_price'))['total'] or Decimal('0')
+
+        overall_net_profit = overall_revenue - overall_cogs
+
+        # ── Current Year Net Profit ──────────────────────────────────────────
+        current_year_profit = get_net_profit(first_day_of_year, today)
+
+        # ── Last Month Net Profit ────────────────────────────────────────────
+        if first_day_of_month.month == 1:
+            last_month_start = first_day_of_month.replace(
+                year=first_day_of_month.year - 1, month=12
+            )
+        else:
+            last_month_start = first_day_of_month.replace(
+                month=first_day_of_month.month - 1
+            )
+        last_month_end = first_day_of_month - timedelta(days=1)
+        last_month_profit = get_net_profit(last_month_start, last_month_end)
+
+        # ── Month-over-month change for current year card ────────────────────
+        # Compare current year vs last year same period
+        last_year_start = first_day_of_year.replace(year=first_day_of_year.year - 1)
+        last_year_same_end = today.replace(year=today.year - 1)
+        last_year_profit = get_net_profit(last_year_start, last_year_same_end)
+
+        def calc_change(current, previous):
+            if previous > 0:
+                return float(((current - previous) / previous) * 100)
+            return 100.0 if current > 0 else 0.0
+
         return {
             'todaysSales': {
                 'value': float(todays_sales),
@@ -114,7 +154,22 @@ class DashboardAPIView(APIView):
             'pendingPayments': {
                 'amount': float(pending_payments['amount'] or 0),
                 'invoiceCount': pending_payments['count'] or 0
-            }
+            },
+            'netProfitOverall': {
+                'value': float(overall_net_profit),
+                'revenue': float(overall_revenue),
+                'cogs': float(overall_cogs),
+            },
+            'netProfitCurrentYear': {
+                'value': float(current_year_profit),
+                'year': today.year,
+                'change': calc_change(current_year_profit, last_year_profit),
+                'previousValue': float(last_year_profit),
+            },
+            'netProfitLastMonth': {
+                'value': float(last_month_profit),
+                'month': last_month_start.strftime('%B %Y'),
+            },
         }
 
     def _get_sales_trend_data(self, days=30):

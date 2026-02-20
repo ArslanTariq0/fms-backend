@@ -528,7 +528,7 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
                 remaining_quantity__lt=F('quantity')
         ).exists():
             raise serializers.ValidationError({
-                'detail': 'Cannot update purchase because stock from this purchase has already been sold.'
+                'non_field_error': ['Cannot update purchase because stock from this purchase has already been sold.']
             })
 
         # Store old state for history
