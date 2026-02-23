@@ -23,6 +23,7 @@ from decimal import Decimal
 from datetime import timedelta
 import random
 
+from adjustments.models import SaleReturn, PurchaseReturn
 from product.models import Product
 from supplier.models import Supplier
 from customer.models import Customer
@@ -92,29 +93,29 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.SUCCESS(f'✓ Created {len(inventories)} inventories'))
 
                 # 6. Create Purchases with Items (builds inventory via FIFO)
-                self.stdout.write('\nGenerating purchase transactions...')
-                purchases = self.create_purchases(
-                    suppliers,
-                    inventories,
-                    products,
-                    count,
-                    days_back
-                )
-                self.stdout.write(self.style.SUCCESS(f'✓ Created {len(purchases)} purchases'))
-
-                # 7. Create Sales with Items (consumes inventory via FIFO)
-                self.stdout.write('\nGenerating sales transactions...')
-                sales = self.create_sales(
-                    customers,
-                    inventories,
-                    products,
-                    count * 2,  # More sales than purchases
-                    days_back
-                )
-                self.stdout.write(self.style.SUCCESS(f'✓ Created {len(sales)} sales'))
+                # self.stdout.write('\nGenerating purchase transactions...')
+                # purchases = self.create_purchases(
+                #     suppliers,
+                #     inventories,
+                #     products,
+                #     count,
+                #     days_back
+                # )
+                # self.stdout.write(self.style.SUCCESS(f'✓ Created {len(purchases)} purchases'))
+                #
+                # # 7. Create Sales with Items (consumes inventory via FIFO)
+                # self.stdout.write('\nGenerating sales transactions...')
+                # sales = self.create_sales(
+                #     customers,
+                #     inventories,
+                #     products,
+                #     count * 2,  # More sales than purchases
+                #     days_back
+                # )
+                # self.stdout.write(self.style.SUCCESS(f'✓ Created {len(sales)} sales'))
 
                 # Summary
-                self.print_summary(products, suppliers, customers, inventories, purchases, sales)
+                # self.print_summary(products, suppliers, customers, inventories)
 
         except Exception as e:
             self.stdout.write(self.style.ERROR(f'\n✗ Error: {str(e)}'))
@@ -122,10 +123,12 @@ class Command(BaseCommand):
 
     def clear_data(self):
         """Clear existing data"""
+        SaleReturn.objects.all().delete()
         SalePayment.objects.all().delete()
         SaleItem.objects.all().delete()
         Sale.objects.all().delete()
 
+        PurchaseReturn.objects.all().delete()
         PurchasePayment.objects.all().delete()
         PurchaseItem.objects.all().delete()
         Purchase.objects.all().delete()
@@ -161,40 +164,7 @@ class Command(BaseCommand):
             # Fertilizers
             ('NPK Fertilizer 20-20-20', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.KG, 450.00),
             ('Urea Fertilizer', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.FORTYKG, 2800.00),
-            ('DAP (Diammonium Phosphate)', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.FORTYKG,
-             3200.00),
-            ('Potash Fertilizer', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.KG, 380.00),
-            ('Calcium Nitrate', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.KG, 420.00),
-            ('Ammonium Sulfate', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.FORTYKG, 2600.00),
-            ('Muriate of Potash (MOP)', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.KG, 360.00),
-            ('Single Super Phosphate (SSP)', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.FORTYKG,
-             2400.00),
-            ('Compost Fertilizer', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.BAG, 180.00),
-            ('Micronutrient Mix', Product.CategoryChoices.FERTILIZER, Product.UnitOfMeasureChoices.KG, 890.00),
 
-            # Medicines/Pesticides
-            ('Glyphosate Herbicide', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.LITER, 1200.00),
-            ('Imidacloprid Insecticide', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.BOTTLE, 850.00),
-            ('Mancozeb Fungicide', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.KG, 920.00),
-            ('Cypermethrin Insecticide', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.LITER, 1100.00),
-            ('2,4-D Herbicide', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.LITER, 980.00),
-            ('Chlorpyrifos Insecticide', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.LITER, 1050.00),
-            ('Sulfur Fungicide', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.KG, 680.00),
-            ('Deltamethrin Spray', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.BOTTLE, 780.00),
-            ('Copper Oxychloride', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.KG, 720.00),
-            ('Carbendazim Fungicide', Product.CategoryChoices.MEDICINE, Product.UnitOfMeasureChoices.LITER, 1150.00),
-
-            # Seeds
-            ('Wheat Seeds - Premium', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.KG, 95.00),
-            ('Corn Seeds - Hybrid', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.KG, 320.00),
-            ('Rice Seeds - Basmati', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.KG, 180.00),
-            ('Cotton Seeds - BT', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.PACKET, 450.00),
-            ('Sunflower Seeds', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.KG, 240.00),
-            ('Tomato Seeds - Hybrid', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.PACKET, 280.00),
-            ('Chili Seeds', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.PACKET, 220.00),
-            ('Cucumber Seeds', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.PACKET, 190.00),
-            ('Onion Seeds', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.PACKET, 210.00),
-            ('Spinach Seeds', Product.CategoryChoices.SEEDS, Product.UnitOfMeasureChoices.PACKET, 160.00),
         ]
 
         products = []
@@ -204,9 +174,7 @@ class Command(BaseCommand):
                 defaults={
                     'product_category': category,
                     'unit_of_measure': unit,
-                    'product_price': Decimal(str(price)),
-                    'is_active': True,
-                    'quantity': 0  # Will be updated by ledger entries
+                    'is_active': True
                 }
             )
             products.append(product)
@@ -217,25 +185,7 @@ class Command(BaseCommand):
         """Create supplier companies"""
         supplier_names = [
             'Fauji Fertilizer Company Ltd',
-            'Engro Fertilizers Limited',
-            'Fatima Fertilizer Company',
-            'Syngenta Pakistan',
-            'Bayer CropScience Pakistan',
-            'Four Brothers Seeds',
-            'Guard Agriculture',
-            'FMC Pakistan',
-            'Ali Akbar Group',
-            'National Fertilizer Corporation',
-            'Pak-Arab Fertilizers',
-            'Dawood Hercules Corporation',
-            'ICI Pakistan',
-            'Pioneer Seed Company',
-            'Auriga Seeds',
-            'Monsanto Pakistan',
-            'BASF Pakistan',
-            'Dow AgroSciences',
-            'Evyol Group',
-            'Green Life Fertilizers',
+
         ]
 
         cities = ['Karachi', 'Lahore', 'Faisalabad', 'Multan', 'Gujranwala',
@@ -258,10 +208,8 @@ class Command(BaseCommand):
 
     def create_customers(self, count):
         """Create customer accounts"""
-        first_names = ['Ahmed', 'Ali', 'Hassan', 'Muhammad', 'Usman', 'Bilal', 'Imran', 'Farhan',
-                       'Kamran', 'Naveed', 'Shahid', 'Tariq', 'Rashid', 'Khalid', 'Nasir']
-        last_names = ['Khan', 'Ahmed', 'Malik', 'Sheikh', 'Hussain', 'Ali', 'Raza', 'Butt',
-                      'Chaudhry', 'Iqbal', 'Aslam', 'Jamil', 'Farooq', 'Sadiq', 'Hameed']
+        first_names = ['Ahmed', ]
+        last_names = ['Khan', ]
         business_types = ['Farms', 'Agriculture', 'Traders', 'Agro Enterprises', 'Farming Co.']
 
         cities = ['Gujranwala', 'Sialkot', 'Gujrat', 'Mandi Bahauddin', 'Hafizabad',
@@ -291,8 +239,6 @@ class Command(BaseCommand):
         """Create inventory locations"""
         inventories_data = [
             ('Main Warehouse Gujranwala', 'GT Road, Industrial Area, Gujranwala', 'Primary storage facility'),
-            ('Sialkot Branch', 'Daska Road, Sialkot', 'Branch warehouse for Sialkot region'),
-            ('Gujrat Depot', 'Main Bazar, Gujrat', 'Distribution point for Gujrat district'),
         ]
 
         inventories = []

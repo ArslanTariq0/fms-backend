@@ -1,4 +1,4 @@
-# core/api/urls.py
+# sales/api/urls.py
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from sales.api.views import SaleViewSet,SalePaymentViewSet,SaleDetailViewSet

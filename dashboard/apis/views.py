@@ -7,6 +7,8 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 from datetime import timedelta, date
 from decimal import Decimal
+
+from adjustments.models import SaleReturn
 from sales.models import Sale, SaleItem, SalePayment
 from purchase.models import Purchase, PurchaseItem, PurchasePayment
 from product.models import Product
@@ -107,9 +109,28 @@ class DashboardAPIView(APIView):
             total=Sum('total')
         )['total'] or Decimal('0')
 
-        overall_cogs = Ledger.objects.filter(
-            quantity__lt=0
+        sale_returns_total = SaleReturn.objects.filter(
+            status='APPROVED'
+        ).aggregate(total=Sum('total'))['total'] or Decimal('0')
+
+        overall_revenue = overall_revenue - sale_returns_total
+
+        # COGS: only actual sale ledger entries (sale_id filter via sale__isnull works
+        # but direct sale_id__isnull=False is cleaner for all-time query)
+        overall_cogs_whose_sale_not_return = Ledger.objects.filter(
+            quantity__lt=0,
+            sale_id__isnull=False
         ).aggregate(total=Sum('total_price'))['total'] or Decimal('0')
+
+        overall_cogs_whose_sale_return = Ledger.objects.filter(
+            quantity__gt=0,
+            sale_id__isnull=False,
+            source_purchase_ledger__isnull=True
+        ).aggregate(total=Sum('total_price'))['total'] or Decimal('0')
+
+        overall_cogs=overall_cogs_whose_sale_not_return-overall_cogs_whose_sale_return
+
+
 
         overall_net_profit = overall_revenue - overall_cogs
 
