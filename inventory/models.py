@@ -7,7 +7,7 @@ from django.db.models import Sum
 class Inventory(WithTimeStamps):
 
     inventory_name = models.CharField(max_length=255,verbose_name="inventory Name",null=False)
-    location=models.CharField(max_length=255,blank=True)
+    location=models.CharField(max_length=255,blank=False)
     description = models.TextField(blank=True)
     
     class Meta:

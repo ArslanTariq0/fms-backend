@@ -18,6 +18,7 @@ class Product(WithTimeStamps):
         LITER = 'liter', 'Liter'
         BAG = 'bag', 'Bag'
         BOTTLE = 'bottle', 'Bottle'
+        KAN = 'kan', 'Kan'
 
     product_name = models.CharField(max_length=255,unique=True)
     product_category = models.CharField(max_length=20,choices=CategoryChoices.choices)
