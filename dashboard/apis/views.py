@@ -81,11 +81,14 @@ class DashboardAPIView(APIView):
 
         # Total inventory value (sum of all purchase ledger entries remaining quantity * unit price)
         inventory_value = Ledger.objects.filter(
-            quantity__gt=0,  # Purchase entries only
-            remaining_quantity__gt=0
+            entry_type__in=[
+                Ledger.EntryType.PURCHASE,
+                Ledger.EntryType.ADJ_INCREASE,
+            ],
+            remaining_quantity__gt=0,
         ).aggregate(
-            total=Sum(F('remaining_quantity') * F('unit_price'))
-        )['total'] or Decimal('0')
+            total=Sum(F("remaining_quantity") * F("unit_price"))
+        )["total"] or Decimal("0")
 
         # Pending payments (sales with PENDING or PARTIAL status)
         pending_payments = (
@@ -115,20 +118,15 @@ class DashboardAPIView(APIView):
 
         overall_revenue = overall_revenue - sale_returns_total
 
-        # COGS: only actual sale ledger entries (sale_id filter via sale__isnull works
-        # but direct sale_id__isnull=False is cleaner for all-time query)
-        overall_cogs_whose_sale_not_return = Ledger.objects.filter(
-            quantity__lt=0,
-            sale_id__isnull=False
-        ).aggregate(total=Sum('total_price'))['total'] or Decimal('0')
+        overall_cogs_of_sale = Ledger.objects.filter(
+            entry_type=Ledger.EntryType.SALE,
+        ).aggregate(total=Sum("total_price"))["total"] or Decimal("0")
 
-        overall_cogs_whose_sale_return = Ledger.objects.filter(
-            quantity__gt=0,
-            sale_id__isnull=False,
-            source_purchase_ledger__isnull=True
-        ).aggregate(total=Sum('total_price'))['total'] or Decimal('0')
+        overall_cogs_of_sale_return = Ledger.objects.filter(
+            entry_type=Ledger.EntryType.SALE_RETURN,
+        ).aggregate(total=Sum("total_price"))["total"] or Decimal("0")
 
-        overall_cogs=overall_cogs_whose_sale_not_return-overall_cogs_whose_sale_return
+        overall_cogs= overall_cogs_of_sale - overall_cogs_of_sale_return
 
 
 

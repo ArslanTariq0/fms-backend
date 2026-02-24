@@ -12,18 +12,12 @@ from django.utils import timezone
 # HELPER MIXINS
 # ===================================================================
 class FIFOMixin:
-    """Mixin for FIFO inventory operations"""
 
     @staticmethod
     def consume_stock(product, inventory, sale, quantity):
-        """
-        Consume stock using FIFO method
-        Returns: (total_cost, actual_consumed)
-        Raises: ValidationError if insufficient stock
-        """
-        remaining = quantity
+        remaining  = quantity
         total_cost = Decimal("0")
-        consumed = 0
+        consumed   = 0
 
         batches = (
             Ledger.objects
@@ -31,39 +25,42 @@ class FIFOMixin:
             .filter(
                 product=product,
                 inventory=inventory,
-                quantity__gt=0,  # Purchase entries only
-                remaining_quantity__gt=0
+                entry_type__in=[                        # ← explicit, not quantity__gt
+                    Ledger.EntryType.PURCHASE,
+                    Ledger.EntryType.ADJ_INCREASE,
+                    Ledger.EntryType.SALE_RETURN,
+                ],
+                remaining_quantity__gt=0,
             )
-            .order_by('id')  # FIFO order
+            .order_by("id")
         )
 
         for batch in batches:
             if remaining <= 0:
                 break
-
             take = min(batch.remaining_quantity, remaining)
             batch.remaining_quantity -= take
-            batch.save(update_fields=['remaining_quantity'])
+            batch.save(update_fields=["remaining_quantity"])
 
-            # Create consumption ledger entry WITH SOURCE LINK ✓
             Ledger.objects.create(
                 inventory=inventory,
                 product=product,
                 sale=sale,
+                entry_type=Ledger.EntryType.SALE,       # ← explicit
                 quantity=-take,
-                unit_price=batch.unit_price,
+                unit_price=batch.unit_price,            # ← COST price from batch
                 total_price=take * batch.unit_price,
                 remaining_quantity=0,
-                source_purchase_ledger=batch  # ✓ CRITICAL: links back to source
+                source_purchase_ledger=batch,
             )
 
             total_cost += take * batch.unit_price
-            consumed += take
-            remaining -= take
+            consumed   += take
+            remaining  -= take
 
         if remaining > 0:
             raise serializers.ValidationError({
-                'items': [f"Insufficient stock for {product.product_name}. "
+                "items": [f"Insufficient stock for {product.product_name}. "
                           f"Available: {consumed}, Requested: {quantity}"]
             })
 
@@ -71,14 +68,10 @@ class FIFOMixin:
 
     @staticmethod
     def restore_stock(sale):
-        """
-        Restore stock by reversing FIFO consumption
-        Returns: Set of affected product IDs
-        """
         sale_ledgers = (
             Ledger.objects
-            .filter(sale=sale)
-            .select_related('product', 'source_purchase_ledger')
+            .filter(sale=sale, entry_type=Ledger.EntryType.SALE)  # ← explicit
+            .select_related("product", "source_purchase_ledger")
         )
         affected_products = set()
 
@@ -87,27 +80,24 @@ class FIFOMixin:
             affected_products.add(entry.product.id)
 
             if entry.source_purchase_ledger:
-                # ✓ PRECISE RESTORATION: restore to exact source batch
                 source = entry.source_purchase_ledger
                 source.remaining_quantity += qty_to_restore
-                source.save(update_fields=['remaining_quantity'])
+                source.save(update_fields=["remaining_quantity"])
             else:
-                # Fallback for legacy data (should not happen in new code)
-                batches = (
+                # Fallback for legacy data
+                fallback = (
                     Ledger.objects
                     .filter(
                         product=entry.product,
                         inventory=entry.inventory,
-                        quantity__gt=0
+                        entry_type=Ledger.EntryType.PURCHASE,
                     )
-                    .order_by('-id')  # LIFO for restoration fallback
+                    .order_by("-id")
+                    .first()
                 )
-                for batch in batches:
-                    if qty_to_restore <= 0:
-                        break
-                    batch.remaining_quantity += qty_to_restore
-                    batch.save(update_fields=['remaining_quantity'])
-                    qty_to_restore = 0
+                if fallback:
+                    fallback.remaining_quantity += qty_to_restore
+                    fallback.save(update_fields=["remaining_quantity"])
 
         sale_ledgers.delete()
         return affected_products

@@ -21,8 +21,7 @@ def _get_available_stock(product, inventory):
     return Ledger.objects.filter(
         product=product,
         inventory=inventory,
-        quantity__gt=0,
-        remaining_quantity__gt=0
+        entry_type=Ledger.EntryType.PURCHASE,
     ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
 
 
@@ -112,11 +111,10 @@ class StockAdjustmentSerializer(serializers.ModelSerializer):
         return attrs
 
     @transaction.atomic
-    def create(self, validated_data):
+    def create(self, validated_data):  # StockAdjustmentSerializer
         items_data = validated_data.pop("items")
         adjustment = StockAdjustment.objects.create(**validated_data)
         inventory = adjustment.inventory
-
         errors = []
 
         for item_data in items_data:
@@ -129,56 +127,72 @@ class StockAdjustmentSerializer(serializers.ModelSerializer):
             if difference == 0:
                 continue
 
-            # ── DECREASE: validate we have enough stock ──────────────────
             if difference < 0:
+                # DECREASE — validate we have enough available stock
                 qty_to_remove = abs(difference)
-                available = _get_available_stock(product, inventory)
+                available = Ledger.objects.filter(
+                    product=product,
+                    inventory=inventory,
+                    entry_type__in=[
+                        Ledger.EntryType.PURCHASE,
+                        Ledger.EntryType.ADJ_INCREASE,
+                        Ledger.EntryType.SALE_RETURN,
+                    ],
+                    remaining_quantity__gt=0,
+                ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
 
                 if qty_to_remove > available:
-                    sold_and_locked = qty_to_remove - available
+                    sold = qty_to_remove - available
                     errors.append(
                         f"'{product.product_name}': Cannot decrease by {qty_to_remove}. "
-                        f"Only {available} units are available in stock. "
-                        f"{sold_and_locked} unit(s) have already been sold and cannot be removed."
+                        f"Only {available} units available. "
+                        f"{sold} unit(s) already sold — cannot remove non-existent stock."
                     )
                     continue
 
-                # Reduce from batches LIFO (most recent first for write-offs)
+                # Remove from batches LIFO (most recent first for write-offs)
                 batches = Ledger.objects.select_for_update().filter(
                     product=product,
                     inventory=inventory,
-                    quantity__gt=0,
-                    remaining_quantity__gt=0
+                    entry_type__in=[
+                        Ledger.EntryType.PURCHASE,
+                        Ledger.EntryType.ADJ_INCREASE,
+                        Ledger.EntryType.SALE_RETURN,
+                    ],
+                    remaining_quantity__gt=0,
                 ).order_by("-id")
 
-                remaining_to_remove = qty_to_remove
+                remaining = qty_to_remove
                 for batch in batches:
-                    if remaining_to_remove <= 0:
+                    if remaining <= 0:
                         break
-                    remove = min(batch.remaining_quantity, remaining_to_remove)
+                    remove = min(batch.remaining_quantity, remaining)
                     batch.remaining_quantity -= remove
                     batch.save(update_fields=["remaining_quantity"])
-                    remaining_to_remove -= remove
+                    remaining -= remove
 
-                # Record negative ledger entry
                 Ledger.objects.create(
                     inventory=inventory,
                     product=product,
+                    adjustment=adjustment,  # ← adjustment FK set
+                    entry_type=Ledger.EntryType.ADJ_DECREASE,  # ← explicit
                     quantity=-qty_to_remove,
                     unit_price=unit_price,
                     total_price=unit_price * qty_to_remove,
                     remaining_quantity=0,
                 )
 
-            # ── INCREASE: add stock ──────────────────────────────────────
             else:
+                # INCREASE — add new stock batch
                 Ledger.objects.create(
                     inventory=inventory,
                     product=product,
+                    adjustment=adjustment,  # ← adjustment FK set
+                    entry_type=Ledger.EntryType.ADJ_INCREASE,  # ← explicit
                     quantity=difference,
                     unit_price=unit_price,
                     total_price=unit_price * difference,
-                    remaining_quantity=difference,
+                    remaining_quantity=difference,  # available immediately
                 )
 
             StockAdjustmentItem.objects.create(adjustment=adjustment, **item_data)
@@ -276,7 +290,7 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
         return attrs
 
     @transaction.atomic
-    def create(self, validated_data):
+    def create(self, validated_data):  # PurchaseReturnSerializer
         items_data = validated_data.pop("items")
         purchase_return = PurchaseReturn.objects.create(**validated_data)
         original_purchase = purchase_return.original_purchase
@@ -286,41 +300,47 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
         subtotal = Decimal("0")
 
         for item_data in items_data:
-            product  = item_data["product"]
+            product = item_data["product"]
             quantity = item_data["quantity"]
-            price    = Decimal(str(item_data["price"]))
+            price = Decimal(str(item_data["price"]))
 
-            # Validate: product must be in the original purchase
+            # Validate product is in original purchase
             if not original_purchase.items.filter(product=product).exists():
-                errors.append(
-                    f"'{product.product_name}' was not part of Purchase #{original_purchase.id}."
-                )
+                errors.append(f"'{product.product_name}' was not in Purchase #{original_purchase.id}.")
                 continue
 
-            # Validate: available (unsold) stock in THIS purchase batch
-            available_in_batch = _get_available_stock_for_purchase(product, original_purchase)
-            already_returned   = _already_returned_from_purchase(product, original_purchase)
-            max_returnable     = available_in_batch - already_returned
+            # Available = remaining in PURCHASE batches for this specific purchase
+            available_in_batch = Ledger.objects.filter(
+                purchase=original_purchase,
+                product=product,
+                entry_type=Ledger.EntryType.PURCHASE,  # ← explicit
+                remaining_quantity__gt=0,
+            ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
+
+            already_returned = PurchaseReturnItem.objects.filter(
+                purchase_return__original_purchase=original_purchase,
+                purchase_return__status=PurchaseReturn.ReturnStatus.APPROVED,
+                product=product,
+            ).exclude(purchase_return=purchase_return).aggregate(
+                total=Sum("quantity")
+            )["total"] or 0
+
+            max_returnable = available_in_batch - already_returned
 
             if quantity > max_returnable:
-                sold_qty = (
-                    original_purchase.items.filter(product=product)
-                    .first().quantity
-                ) - available_in_batch
                 errors.append(
-                    f"'{product.product_name}': Cannot return {quantity} unit(s). "
+                    f"'{product.product_name}': Cannot return {quantity}. "
                     f"Max returnable: {max_returnable} "
-                    f"(Available in batch: {available_in_batch}, Already returned: {already_returned}). "
-                    f"{sold_qty} unit(s) have already been sold — those cannot be returned here."
+                    f"(available: {available_in_batch}, already returned: {already_returned})."
                 )
                 continue
 
-            # Reduce remaining_quantity from purchase ledger batches (LIFO for returns)
+            # Reduce remaining_quantity from PURCHASE batch (LIFO for returns)
             batches = Ledger.objects.select_for_update().filter(
                 purchase=original_purchase,
                 product=product,
-                quantity__gt=0,
-                remaining_quantity__gt=0
+                entry_type=Ledger.EntryType.PURCHASE,  # ← explicit
+                remaining_quantity__gt=0,
             ).order_by("-id")
 
             qty_to_remove = quantity
@@ -332,11 +352,12 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
                 batch.save(update_fields=["remaining_quantity"])
                 qty_to_remove -= remove
 
-            # Negative ledger entry (stock leaving)
+            # Negative entry — stock leaving to supplier
             Ledger.objects.create(
                 inventory=inventory,
                 product=product,
                 purchase=original_purchase,
+                entry_type=Ledger.EntryType.PURCHASE_RETURN,  # ← explicit
                 quantity=-quantity,
                 unit_price=price,
                 total_price=price * quantity,
@@ -353,7 +374,6 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
         purchase_return.subtotal = subtotal
         purchase_return.total = subtotal
         purchase_return.save(update_fields=["subtotal", "total"])
-
         return purchase_return
 
 
@@ -446,92 +466,99 @@ class SaleReturnSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, validated_data):
         items_data = validated_data.pop("items")
-        sale_return   = SaleReturn.objects.create(**validated_data)
+        sale_return = SaleReturn.objects.create(**validated_data)
         original_sale = sale_return.original_sale
-        inventory     = sale_return.inventory
+        inventory = sale_return.inventory
 
-        errors  = []
+        errors = []
         subtotal = Decimal("0")
 
         for item_data in items_data:
-            product  = item_data["product"]
+            product = item_data["product"]
             quantity = item_data["quantity"]
-            price    = Decimal(str(item_data["price"]))
+            price = Decimal(str(item_data["price"]))  # selling price — for credit note value only
 
-            # Validate: product must have been in the original sale
             sale_item = original_sale.items.filter(product=product).first()
             if not sale_item:
-                errors.append(
-                    f"'{product.product_name}' was not part of Sale #{original_sale.id}."
-                )
+                errors.append(f"'{product.product_name}' was not in Sale #{original_sale.id}.")
                 continue
 
-            # Validate: cannot return more than was sold (minus already returned)
-            already_returned = _already_returned_from_sale(product, original_sale)
-            max_returnable   = sale_item.quantity - already_returned
+            already_returned = SaleReturnItem.objects.filter(
+                sale_return__original_sale=original_sale,
+                sale_return__status=SaleReturn.ReturnStatus.APPROVED,
+                product=product,
+            ).exclude(sale_return=sale_return).aggregate(
+                total=Sum("quantity")
+            )["total"] or 0
 
+            max_returnable = sale_item.quantity - already_returned
             if quantity > max_returnable:
                 errors.append(
-                    f"'{product.product_name}': Cannot return {quantity} unit(s). "
-                    f"Originally sold: {sale_item.quantity}, "
-                    f"Already returned: {already_returned}, "
+                    f"'{product.product_name}': Cannot return {quantity}. "
                     f"Max returnable: {max_returnable}."
                 )
                 continue
 
-            # Restore stock to the original purchase batch using source_purchase_ledger
+            # ── FIFO restoration — one ledger entry per consumption batch ──
             consumption_entries = Ledger.objects.select_for_update().filter(
                 sale=original_sale,
                 product=product,
-            ).order_by("-id")  # most-recent-consumption first
+                entry_type=Ledger.EntryType.SALE,
+            ).order_by("-id")  # most recent consumption first
 
             qty_to_restore = quantity
+
             for entry in consumption_entries:
                 if qty_to_restore <= 0:
                     break
+
+                # How much to restore from THIS specific batch
                 restore = min(abs(entry.quantity), qty_to_restore)
 
+                # Determine cost price for this batch
                 if entry.source_purchase_ledger:
-                    # Precise restoration to exact source batch
-                    entry.source_purchase_ledger.remaining_quantity += restore
-                    entry.source_purchase_ledger.save(update_fields=["remaining_quantity"])
+                    cost_price = entry.source_purchase_ledger.unit_price
+                    source_batch = entry.source_purchase_ledger
+                    source_batch.remaining_quantity += restore
+                    source_batch.save(update_fields=["remaining_quantity"])
                 else:
-                    # Fallback: restore to most recent available purchase batch
-                    fallback_batches = Ledger.objects.filter(
+                    # Fallback for legacy entries without source link
+                    cost_price = entry.unit_price
+                    source_batch = None
+                    fallback = Ledger.objects.filter(
                         product=product,
                         inventory=inventory,
-                        quantity__gt=0,
-                    ).order_by("-id")
-                    for fb in fallback_batches:
-                        fb.remaining_quantity += restore
-                        fb.save(update_fields=["remaining_quantity"])
-                        break
+                        entry_type=Ledger.EntryType.PURCHASE,
+                    ).order_by("-id").first()
+                    if fallback:
+                        fallback.remaining_quantity += restore
+                        fallback.save(update_fields=["remaining_quantity"])
+
+                # ✅ ONE ledger entry PER consumption batch — INSIDE the loop
+                Ledger.objects.create(
+                    inventory=inventory,
+                    product=product,
+                    sale=original_sale,
+                    entry_type=Ledger.EntryType.SALE_RETURN,
+                    quantity=restore,  # partial qty, not total
+                    unit_price=cost_price,  # correct cost for THIS batch
+                    total_price=cost_price * restore,
+                    remaining_quantity=restore,  # available again
+                    source_purchase_ledger=source_batch,  # links back to exact batch
+                )
 
                 qty_to_restore -= restore
 
-            cost_price = entry.source_purchase_ledger.unit_price if entry.source_purchase_ledger else price
-            # Create positive ledger entry (stock coming back in)
-            Ledger.objects.create(
-                inventory=inventory,
-                product=product,
-                sale=original_sale,
-                quantity=quantity,
-                unit_price=cost_price,
-                total_price=cost_price * quantity,
-                remaining_quantity=quantity,
-            )
-
             SaleReturnItem.objects.create(sale_return=sale_return, **item_data)
-            subtotal += price * quantity
+            subtotal += price * quantity  # credit note value at selling price
             Ledger.recalculate_product_quantity(product)
 
         if errors:
             raise serializers.ValidationError({"items": errors})
 
         sale_return.subtotal = subtotal
-        sale_return.total    = subtotal
+        sale_return.total = subtotal
         sale_return.save(update_fields=["subtotal", "total"])
-
         return sale_return
 
 
@@ -637,7 +664,7 @@ class StockAvailabilitySerializer(serializers.Serializer):
 
         available = _get_available_stock(product, inventory)
         total_purchased = Ledger.objects.filter(
-            product=product, inventory=inventory, quantity__gt=0
+            product=product, inventory=inventory, entry_type=Ledger.EntryType.PURCHASE,
         ).aggregate(total=Sum("quantity"))["total"] or 0
         total_sold = total_purchased - available
 

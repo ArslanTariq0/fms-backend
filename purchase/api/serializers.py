@@ -12,53 +12,33 @@ from django.utils import timezone
 # HELPER MIXINS
 # ===================================================================
 class InventoryMixin:
-    """Mixin for inventory operations"""
 
     @staticmethod
     def create_ledger_entries(purchase, items_data):
-        """
-        Create ledger entries for purchased items
-        Returns: (subtotal, affected_products)
-        """
-        subtotal = Decimal('0')
+        subtotal          = Decimal("0")
         affected_products = set()
 
         for item_data in items_data:
-            product = item_data['product']
-            quantity = item_data['quantity']
-            price = item_data.get('price')
+            product  = item_data["product"]
+            quantity = item_data["quantity"]
+            price    = Decimal(str(item_data["price"]))
 
-            # 🔴 HARD VALIDATION (IMPORTANT)
-            if price is None:
-                raise serializers.ValidationError({
-                    'items': f'Price is required for product "{product.product_name}".'
-                })
-
-            if quantity <= 0:
-                raise serializers.ValidationError({
-                    'items': f'Quantity must be greater than zero for product "{product.product_name}".'
-                })
-
-            price = Decimal(price)
-            quantity = int(quantity)
-
-            # Create purchase item
             PurchaseItem.objects.create(
                 purchase=purchase,
                 product=product,
                 quantity=quantity,
-                price=price
+                price=price,
             )
 
-            # Create ledger entry (PURCHASE → adds stock)
             Ledger.objects.create(
                 inventory=purchase.inventory,
                 product=product,
                 purchase=purchase,
+                entry_type=Ledger.EntryType.PURCHASE,    # ← explicit
                 quantity=quantity,
                 unit_price=price,
                 total_price=price * quantity,
-                remaining_quantity=quantity
+                remaining_quantity=quantity,
             )
 
             subtotal += price * quantity
@@ -66,21 +46,15 @@ class InventoryMixin:
 
         return subtotal, affected_products
 
-
     @staticmethod
     def delete_ledger_entries(purchase):
-        """
-        Delete ledger entries for purchase
-        Returns: Set of affected product IDs
-        """
-        ledger_entries = Ledger.objects.filter(
-            purchase=purchase
-        ).select_related('product')
-
-        affected_products = {entry.product.id for entry in ledger_entries}
-        ledger_entries.delete()
-
-        return affected_products
+        entries = Ledger.objects.filter(
+            purchase=purchase,
+            entry_type=Ledger.EntryType.PURCHASE,        # ← explicit
+        ).select_related("product")
+        affected = {e.product.id for e in entries}
+        entries.delete()
+        return affected
 
 
 class HistoryMixin:

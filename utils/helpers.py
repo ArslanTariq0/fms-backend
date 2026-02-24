@@ -26,27 +26,20 @@ def get_net_profit(start_date, end_date):
     # quantity < 0 ensures it's a deduction entry
     # sale__sale_date filter implicitly excludes purchase returns (they have sale_id=None)
     # DO NOT subtract sale return entries — their unit_price is selling price not cost
-    cogs = Ledger.objects.filter(
-        quantity__lt=0,
-        sale__sale_date__gte=start_date,
-        sale__sale_date__lte=end_date
-    ).aggregate(total=Sum('total_price'))['total'] or Decimal('0')
 
-    overall_cogs_whose_sale_not_return = Ledger.objects.filter(
-        quantity__lt=0,
+
+    overall_cogs_of_sale = Ledger.objects.filter(
+        entry_type=Ledger.EntryType.SALE,
         sale__sale_date__gte=start_date,
         sale__sale_date__lte=end_date,
-        sale_id__isnull=False
     ).aggregate(total=Sum('total_price'))['total'] or Decimal('0')
 
-    overall_cogs_whose_sale_return = Ledger.objects.filter(
-        quantity__gt=0,
+    overall_cogs_of_sale_return = Ledger.objects.filter(
+        entry_type=Ledger.EntryType.SALE_RETURN,
         sale__sale_date__gte=start_date,
         sale__sale_date__lte=end_date,
-        sale_id__isnull=False,
-        source_purchase_ledger__isnull=True
     ).aggregate(total=Sum('total_price'))['total'] or Decimal('0')
 
-    cogs = overall_cogs_whose_sale_not_return - overall_cogs_whose_sale_return
+    cogs = overall_cogs_of_sale - overall_cogs_of_sale_return
 
     return net_revenue - cogs

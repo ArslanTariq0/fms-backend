@@ -15,77 +15,181 @@ class Inventory(WithTimeStamps):
         verbose_name_plural = "inventory"
         ordering = ['-id']
 
-class Ledger(WithTimeStamps):
-    inventory = models.ForeignKey("inventory.Inventory", on_delete=models.PROTECT)
-    product = models.ForeignKey("product.Product", on_delete=models.PROTECT, related_name="stock_ledger")
-    purchase = models.ForeignKey("purchase.Purchase", on_delete=models.CASCADE, null=True, blank=True, related_name="stock_entries")
-    sale = models.ForeignKey("sales.Sale", on_delete=models.CASCADE, null=True, blank=True, related_name="stock_entries")
-    quantity = models.IntegerField(help_text="Positive for purchase, negative for sale")
-    unit_price = models.DecimalField(max_digits=12, decimal_places=2)
-    total_price = models.DecimalField(max_digits=14, decimal_places=2)
-    remaining_quantity = models.IntegerField(help_text="Remaining quantity from this batch", default=0)
+class Ledger(models.Model):
+    """
+    Single source of truth for ALL stock movements.
 
-    # Points sale-entry back to the exact purchase batch it consumed from.
-    # Only populated on sale entries (quantity < 0).
-    # Enables precise stock restoration when a sale is updated or deleted.
-    source_purchase_ledger = models.ForeignKey(
-        'self',
-        on_delete=models.SET_NULL,
+    entry_type eliminates all guesswork about what kind of entry this is.
+    Never infer type from FK combinations — always use entry_type.
+
+    Entry type reference:
+    ┌─────────────────┬──────────┬──────────────┬────────────┬────────────────────────┐
+    │ entry_type      │ quantity │ purchase_id  │ sale_id    │ adjustment_id          │
+    ├─────────────────┼──────────┼──────────────┼────────────┼────────────────────────┤
+    │ PURCHASE        │ +N       │ SET          │ NULL       │ NULL                   │
+    │ SALE            │ −N       │ NULL         │ SET        │ NULL                   │
+    │ PURCHASE_RETURN │ −N       │ SET          │ NULL       │ NULL                   │
+    │ SALE_RETURN     │ +N       │ NULL         │ SET        │ NULL                   │
+    │ ADJ_INCREASE    │ +N       │ NULL         │ NULL       │ SET                    │
+    │ ADJ_DECREASE    │ −N       │ NULL         │ NULL       │ SET                    │
+    └─────────────────┴──────────┴──────────────┴────────────┴────────────────────────┘
+
+    remaining_quantity:
+      - Meaningful ONLY on PURCHASE and ADJ_INCREASE entries (the "batches")
+      - Always 0 on SALE, PURCHASE_RETURN, SALE_RETURN, ADJ_DECREASE entries
+
+    unit_price:
+      - Always stored at COST price (what we paid to acquire the goods)
+      - NEVER the selling price — that lives on SaleItem.price only
+    """
+
+    class EntryType(models.TextChoices):
+        PURCHASE        = "PURCHASE",        "Purchase Stock In"
+        SALE            = "SALE",            "Sale Stock Out"
+        PURCHASE_RETURN = "PURCHASE_RETURN", "Purchase Return Stock Out"
+        SALE_RETURN     = "SALE_RETURN",     "Sale Return Stock In"
+        ADJ_INCREASE    = "ADJ_INCREASE",    "Adjustment Stock In"
+        ADJ_DECREASE    = "ADJ_DECREASE",    "Adjustment Stock Out"
+
+    # ── Core fields ───────────────────────────────────────────
+    inventory = models.ForeignKey(
+        "inventory.Inventory",
+        on_delete=models.PROTECT,
+        related_name="ledger_entries",
+    )
+    product = models.ForeignKey(
+        "product.Product",
+        on_delete=models.PROTECT,
+        related_name="stock_ledger",
+    )
+    entry_type = models.CharField(
+        max_length=20,
+        choices=EntryType.choices,
+        verbose_name="Entry Type",
+        db_index=True,
         null=True,
-        blank=True,
-        related_name='consumption_entries',
-        help_text="For sale entries: the purchase batch this quantity was taken from"
     )
 
+    # ── Transaction source FKs (only one is SET per entry) ────
+    purchase = models.ForeignKey(
+        "purchase.Purchase",
+        on_delete=models.CASCADE,
+        null=True, blank=True,
+        related_name="stock_entries",
+    )
+    sale = models.ForeignKey(
+        "sales.Sale",
+        on_delete=models.CASCADE,
+        null=True, blank=True,
+        related_name="stock_entries",
+    )
+    adjustment = models.ForeignKey(
+        "adjustments.StockAdjustment",   # ← NEW: links adjustment entries to their source
+        on_delete=models.CASCADE,
+        null=True, blank=True,
+        related_name="stock_entries",
+    )
+
+    # ── FIFO tracking ─────────────────────────────────────────
+    source_purchase_ledger = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="consumption_entries",
+        help_text="For SALE entries: the exact purchase batch consumed from. "
+                  "For SALE_RETURN entries: the batch to restore stock to.",
+    )
+
+    # ── Quantities & pricing (always at COST) ─────────────────
+    quantity = models.IntegerField(
+        help_text="Positive = stock in, Negative = stock out"
+    )
+    unit_price = models.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text="COST price per unit — never the selling price",
+    )
+    total_price = models.DecimalField(
+        max_digits=14, decimal_places=2,
+        help_text="unit_price × abs(quantity)",
+    )
+    remaining_quantity = models.IntegerField(
+        default=0,
+        help_text="Remaining unsold/unused stock from this batch. "
+                  "Only meaningful on PURCHASE and ADJ_INCREASE entries.",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
     class Meta:
-        ordering = ['id']
+        ordering = ["id"]
         verbose_name = "Stock Ledger"
         verbose_name_plural = "Stock Ledger"
         indexes = [
-            # Primary FIFO lookup: find available purchase batches for a product in an inventory
+            # FIFO lookup: find available purchase batches
             models.Index(
-                fields=['product', 'inventory', 'quantity', 'remaining_quantity'],
-                name='idx_fifo_lookup'
+                fields=["product", "inventory", "entry_type", "remaining_quantity"],
+                name="idx_fifo_lookup",
             ),
-            # Foreign key lookups (Django doesn't auto-index nullable FKs)
-            models.Index(fields=['sale'], name='idx_ledger_sale'),
-            models.Index(fields=['purchase'], name='idx_ledger_purchase'),
-            # Product quantity recalculation query
-            models.Index(fields=['product', 'quantity'], name='idx_product_qty_recalc'),
+            # KPI queries
+            models.Index(fields=["entry_type"],              name="idx_entry_type"),
+            models.Index(fields=["sale"],                    name="idx_ledger_sale"),
+            models.Index(fields=["purchase"],                name="idx_ledger_purchase"),
+            models.Index(fields=["adjustment"],              name="idx_ledger_adjustment"),
+            models.Index(fields=["product", "entry_type"],   name="idx_product_entry_type"),
         ]
 
     def save(self, *args, **kwargs):
-        # Auto-calculate total_price if not provided
         if not self.total_price:
             self.total_price = Decimal(str(abs(self.quantity))) * self.unit_price
         super().save(*args, **kwargs)
-        # NOTE: product.quantity is NOT recalculated here.
-        # Call Ledger.recalculate_product_quantity(product) explicitly
-        # at the END of your transaction in the serializer (once per product).
 
     def delete(self, *args, **kwargs):
-        product = self.product  # capture reference before row is deleted
+        product = self.product
         super().delete(*args, **kwargs)
-        # Single deletion (e.g. admin) — safe to recalc here
         Ledger.recalculate_product_quantity(product)
 
-    # ------------------------------------------------------------------
-    # Static utility — call this ONCE per product at the end of a
-    # transaction, not on every individual Ledger row save.
-    # ------------------------------------------------------------------
+    def __str__(self):
+        sign = "+" if self.quantity >= 0 else ""
+        return f"{self.entry_type} | {self.product.product_name} {sign}{self.quantity} @ {self.unit_price}"
+
+    # ── Static helpers ────────────────────────────────────────
+
     @staticmethod
     def recalculate_product_quantity(product):
         """
-        Sums remaining_quantity across all purchase batches (quantity > 0)
-        for the given product and writes the result to product.quantity.
+        Recalculates product.quantity from ledger.
+        Sums remaining_quantity across all INBOUND batches:
+          - PURCHASE entries
+          - ADJ_INCREASE entries  (previously missed when using purchase_id IS NOT NULL)
+          - SALE_RETURN entries   (stock that came back from customers)
         """
         total = Ledger.objects.filter(
             product=product,
-            quantity__gt=0  # purchase entries only
-        ).aggregate(total=Sum('remaining_quantity'))['total'] or 0
+            entry_type__in=[
+                Ledger.EntryType.PURCHASE,
+                Ledger.EntryType.ADJ_INCREASE,
+                Ledger.EntryType.SALE_RETURN,
+            ],
+            remaining_quantity__gt=0,
+        ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
 
         product.quantity = total
-        product.save(update_fields=['quantity'])
+        product.save(update_fields=["quantity"])
 
-    def __str__(self):
-        return f"{self.product.product_name} | {self.quantity} @ {self.unit_price}"
+    @staticmethod
+    def get_available_batches(product, inventory):
+        """
+        Returns FIFO-ordered queryset of batches with remaining stock.
+        Used by sale consumption logic.
+        """
+        return Ledger.objects.filter(
+            product=product,
+            inventory=inventory,
+            entry_type__in=[
+                Ledger.EntryType.PURCHASE,
+                Ledger.EntryType.ADJ_INCREASE,
+                Ledger.EntryType.SALE_RETURN,
+            ],
+            remaining_quantity__gt=0,
+        ).order_by("id")   # FIFO
