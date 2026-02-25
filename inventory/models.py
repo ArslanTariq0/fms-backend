@@ -164,15 +164,26 @@ class Ledger(models.Model):
           - ADJ_INCREASE entries  (previously missed when using purchase_id IS NOT NULL)
           - SALE_RETURN entries   (stock that came back from customers)
         """
-        total = Ledger.objects.filter(
+        qunatity_added = Ledger.objects.filter(
             product=product,
             entry_type__in=[
                 Ledger.EntryType.PURCHASE,
                 Ledger.EntryType.ADJ_INCREASE,
                 Ledger.EntryType.SALE_RETURN,
-            ],
-            remaining_quantity__gt=0,
+            ]
         ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
+
+        qunatity_subtracted = Ledger.objects.filter(
+            product=product,
+            entry_type__in=[
+                Ledger.EntryType.SALE,
+                Ledger.EntryType.ADJ_DECREASE,
+                Ledger.EntryType.PURCHASE_RETURN,
+            ],
+        ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
+        print(qunatity_added)
+        print(qunatity_subtracted)
+        total=qunatity_added-qunatity_subtracted
 
         product.quantity = total
         product.save(update_fields=["quantity"])

@@ -543,7 +543,7 @@ class SaleReturnSerializer(serializers.ModelSerializer):
                     quantity=restore,  # partial qty, not total
                     unit_price=cost_price,  # correct cost for THIS batch
                     total_price=cost_price * restore,
-                    remaining_quantity=restore,  # available again
+                    remaining_quantity=0,  # available again
                     source_purchase_ledger=source_batch,  # links back to exact batch
                 )
 

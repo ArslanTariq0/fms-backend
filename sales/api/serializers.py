@@ -221,87 +221,21 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
         ]
 
     def validate(self, attrs):
-        """Validate sale data"""
-        payment_status = attrs.get('payment_status')
-        payment_method = attrs.get('payment_method')
-        amount_paid = attrs.get('amount_paid')
-        items = attrs.get('items', [])
-        discount = attrs.get('discount', Decimal('0'))
+        """
+        Lightweight validation.
+        Heavy financial validation handled in create().
+        """
 
-        # Validate items exist
-        if not items:
-            raise serializers.ValidationError({
-                'items': 'At least one item is required.'
-            })
+        discount = attrs.get('discount')
 
-        # Validate discount
-        if discount < 0:
+        if discount is not None and discount < 0:
             raise serializers.ValidationError({
                 'discount': 'Discount cannot be negative.'
             })
 
-        # Calculate estimated total to validate amount_paid
-        estimated_subtotal = sum(
-            Decimal(str(item.get('quantity', 0))) * Decimal(str(item.get('price', 0)))
-            for item in items
-        )
-        # 🚫 Discount cannot exceed subtotal
-        if discount > estimated_subtotal:
-            raise serializers.ValidationError({
-                'discount': f'Discount (Rs.{discount}) cannot be greater than subtotal (Rs.{estimated_subtotal}).'
-            })
-        estimated_total = max(estimated_subtotal - discount, Decimal('0'))
-
-        if estimated_total == 0:
-            raise serializers.ValidationError({
-            '__all__': 'Cannot create a sale with total amount of zero.'
-            })
-
-        # Validate partial payment
-        if payment_status == Sale.PaymentStatus.PARTIAL:
-            if not amount_paid:
-                raise serializers.ValidationError({
-                    'amount_paid': 'Amount paid is required for PARTIAL payment status.'
-                })
-            if amount_paid <= 0:
-                raise serializers.ValidationError({
-                    'amount_paid': 'Amount paid must be greater than zero.'
-                })
-            if amount_paid >= estimated_total:
-                raise serializers.ValidationError({
-                    'amount_paid': f'Amount paid (Rs.{amount_paid}) must be less than total (Rs.{estimated_total}) for PARTIAL payment status.'
-                })
-
-        # Validate amount_paid doesn't exceed total (for all statuses)
-        if amount_paid and amount_paid > estimated_total:
-            raise serializers.ValidationError({
-                'amount_paid': f'Amount paid (Rs.{amount_paid}) cannot exceed total amount (Rs.{estimated_total}).'
-            })
-
-        # Validate full payment
-        if payment_status == Sale.PaymentStatus.FULL and amount_paid:
-            if amount_paid != estimated_total:
-                raise serializers.ValidationError({
-                    'amount_paid': f'For FULL payment status, amount paid must equal total (Rs.{estimated_total}). '
-                                   f'Either set amount_paid to {estimated_total} or use PARTIAL status.'
-                })
-            
-        # PARTIAL
-        if payment_status == Sale.PaymentStatus.PARTIAL:
-            if not payment_method:
-                raise serializers.ValidationError({
-                    'payment_method': 'Payment method is required for PARTIAL payment.'
-                })
-
-        # FULL
-        if payment_status == Sale.PaymentStatus.FULL:
-            if not payment_method:
-                raise serializers.ValidationError({
-                    'payment_method': 'Payment method is required for FULL payment.'
-                })
-           
-
         return attrs
+    
+
     def get_paid_amount(self, obj):
         payment = obj.payments.order_by('-id').first()
         return payment.amount_paid if payment else None
@@ -387,7 +321,60 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
         items_data = validated_data.pop('items')
         amount_paid = validated_data.pop('amount_paid', None)
         payment_method = validated_data.pop('payment_method', None)
+        payment_status = validated_data.get('payment_status')
+        discount = validated_data.get('discount', Decimal('0'))
+        if not items_data:
+            raise serializers.ValidationError({
+                'items': 'At least one item is required.'
+            })
 
+        estimated_subtotal = sum(
+            Decimal(str(item.get('quantity', 0))) *
+            Decimal(str(item.get('price', 0)))
+            for item in items_data
+        )
+
+        if discount > estimated_subtotal:
+            raise serializers.ValidationError({
+                'discount': f'Discount (Rs.{discount}) cannot exceed subtotal (Rs.{estimated_subtotal}).'
+            })
+
+        estimated_total = estimated_subtotal - discount
+
+        if estimated_total <= 0:
+            raise serializers.ValidationError({
+                '__all__': 'Cannot create a sale with total amount of zero.'
+            })
+
+        # Payment validation
+        if payment_status == Sale.PaymentStatus.PARTIAL:
+
+            if not amount_paid:
+                raise serializers.ValidationError({
+                    'amount_paid': 'Amount paid is required for PARTIAL payment.'
+                })
+
+            if amount_paid <= 0:
+                raise serializers.ValidationError({
+                    'amount_paid': 'Amount must be greater than zero.'
+                })
+
+            if amount_paid >= estimated_total:
+                raise serializers.ValidationError({
+                    'amount_paid': 'Amount must be less than total for PARTIAL payment.'
+                })
+
+        if payment_status == Sale.PaymentStatus.FULL:
+
+            if not payment_method:
+                raise serializers.ValidationError({
+                    'payment_method': 'Payment method is required for FULL payment.'
+                })
+
+            if amount_paid and amount_paid != estimated_total:
+                raise serializers.ValidationError({
+                    'amount_paid': f'For FULL payment, amount must equal Rs.{estimated_total}.'
+                })
         # Create sale instance
         sale = Sale.objects.create(**validated_data)
 
@@ -423,20 +410,66 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
     def update(self, instance, validated_data):
         """Update existing sale with FIFO re-calculation"""
 
-        # 🚫 BLOCK PAYMENT-RELATED UPDATES
-        forbidden_fields = {'amount_paid', 'payment_method', 'payment_status'}
-        attempted_fields = forbidden_fields.intersection(validated_data.keys())
-
-        if attempted_fields:
-            raise serializers.ValidationError({
-                'payment': 'Payment details (amount paid, payment method, payment status) '
-                        'cannot be updated from sale update.'
-            })
-
         request = self.context.get('request')
         user = request.user if request and hasattr(request, 'user') else None
 
-        # Store old state for history
+        # -------------------------------------------------
+        # 🔴 HARD LOCK IF FULLY PAID
+        # -------------------------------------------------
+        if instance.payment_status == Sale.PaymentStatus.FULL:
+            raise serializers.ValidationError({
+                "non_field_errors": [
+                    "This sale is fully paid and cannot be modified."
+                ]
+            })
+
+        # -------------------------------------------------
+        # Detect Business Activity
+        # -------------------------------------------------
+
+        payment_exists = instance.payments.exists()
+
+        return_exists = Ledger.objects.filter(
+            entry_type=Ledger.EntryType.SALE_RETURN,
+            sale=instance
+        ).exists()
+
+        business_activity_exists = payment_exists or return_exists
+
+        # -------------------------------------------------
+        # 🟡 HEADER ONLY MODE
+        # -------------------------------------------------
+        if business_activity_exists:
+
+            reasons = []
+
+            if payment_exists:
+                reasons.append("payments exist")
+
+            if return_exists:
+                reasons.append("sale return exists")
+
+            allowed_fields = {"customer", "sale_date", "invoice_number"}
+
+            disallowed_fields = set(validated_data.keys()) - allowed_fields
+
+            if disallowed_fields:
+                raise serializers.ValidationError({
+                    "non_field_errors": [
+                        f"This sale cannot be fully updated because {', '.join(reasons)}. "
+                        f"Only customer, sale_date and invoice_number can be modified."
+                    ]
+                })
+
+            # Apply header-only changes
+            for attr in allowed_fields:
+                if attr in validated_data:
+                    setattr(instance, attr, validated_data[attr])
+
+            instance.save()
+
+            return instance   
+        
         old_instance = Sale.objects.get(pk=instance.pk)
         old_items = list(
             instance.items.values('product_id', 'product__product_name', 'quantity', 'price')

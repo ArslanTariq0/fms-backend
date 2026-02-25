@@ -302,74 +302,19 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
         return value
 
     def validate(self, attrs):
-        """Validate purchase data"""
-        payment_status = attrs.get('payment_status')
-        payment_method = attrs.get('payment_method')
-        amount_paid = attrs.get('amount_paid')
-        items = attrs.get('items', [])
-        discount = attrs.get('discount', Decimal('0'))
+        """
+        Lightweight validation.
+        Heavy financial validation moved to create().
+        """
 
-        # Validate items exist (already validated in validate_items)
-        if not items:
-            raise serializers.ValidationError({
-                'items': 'At least one item is required.'
-            })
+        discount = attrs.get('discount')
 
-        # Validate discount
-        if discount < 0:
+        if discount is not None and discount < 0:
             raise serializers.ValidationError({
                 'discount': 'Discount cannot be negative.'
             })
 
-        # Calculate estimated total to validate amount_paid
-        estimated_subtotal = sum(
-            Decimal(str(item.get('quantity', 0))) * Decimal(str(item.get('price', 0)))
-            for item in items
-        )
-
-        # Discount cannot exceed subtotal
-        if discount > estimated_subtotal:
-            raise serializers.ValidationError({
-                'discount': f'Discount (Rs.{discount}) cannot be greater than subtotal (Rs.{estimated_subtotal}).'
-            })
-
-        estimated_total = max(estimated_subtotal - discount, Decimal('0'))
-        if estimated_total == 0:
-            raise serializers.ValidationError({
-                '__all__': 'Cannot create a purchase with total amount of zero.'
-            })
-
-        # Validate partial payment
-        if payment_status == Purchase.PaymentStatus.PARTIAL:
-            if not amount_paid:
-                raise serializers.ValidationError({
-                    'amount_paid': 'Amount paid is required for PARTIAL payment status.'
-                })
-            if amount_paid <= 0:
-                raise serializers.ValidationError({
-                    'amount_paid': 'Amount paid must be greater than zero.'
-                })
-            if amount_paid >= estimated_total:
-                raise serializers.ValidationError({
-                    'amount_paid': f'Amount paid (Rs.{amount_paid}) must be less than total (Rs.{estimated_total}) for PARTIAL payment status. Use FULL payment status instead.'
-                })
-
-        # Validate amount_paid doesn't exceed total (for all statuses)
-        if amount_paid and amount_paid > estimated_total:
-            raise serializers.ValidationError({
-                'amount_paid': f'Amount paid (Rs.{amount_paid}) cannot exceed total amount (Rs.{estimated_total}).'
-            })
-
-        # Validate full payment
-        if payment_status == Purchase.PaymentStatus.FULL and amount_paid:
-            if amount_paid != estimated_total:
-                raise serializers.ValidationError({
-                    'amount_paid': f'For FULL payment status, amount paid must equal total (Rs.{estimated_total}). '
-                                   f'Either set amount_paid to {estimated_total} or use PARTIAL status.'
-                })
-
         return attrs
-
     def get_paid_amount(self, obj):
         payment = obj.payments.order_by('-id').first()
         return payment.amount_paid if payment else None
@@ -426,6 +371,64 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
         items_data = validated_data.pop('items')
         amount_paid = validated_data.pop('amount_paid', None)
         payment_method = validated_data.pop('payment_method', None)
+        items = validated_data.get('items', [])
+        # if not items :
+        #     raise serializers.ValidationError({
+        #         'items': 'At least one item is required.'
+        #     })
+        discount = validated_data.get('discount', Decimal('0'))
+
+        estimated_subtotal = sum(
+            Decimal(str(item.get('quantity', 0))) *
+            Decimal(str(item.get('price', 0)))
+            for item in items_data
+        )
+
+        if discount > estimated_subtotal:
+            raise serializers.ValidationError({
+                'discount': f'Discount (Rs.{discount}) cannot be greater than subtotal (Rs.{estimated_subtotal}).'
+            })
+
+        estimated_total = estimated_subtotal - discount
+
+        if estimated_total <= 0:
+            raise serializers.ValidationError({
+                '__all__': 'Cannot create a purchase with total amount of zero.'
+            })
+
+        payment_status = validated_data.get('payment_status')
+
+        # -------------------------------------------------
+        # Payment Validation
+        # -------------------------------------------------
+
+        if payment_status == Purchase.PaymentStatus.PARTIAL:
+
+            if not amount_paid:
+                raise serializers.ValidationError({
+                    'amount_paid': 'Amount paid is required for PARTIAL payment status.'
+                })
+
+            if amount_paid <= 0:
+                raise serializers.ValidationError({
+                    'amount_paid': 'Amount paid must be greater than zero.'
+                })
+
+            if amount_paid >= estimated_total:
+                raise serializers.ValidationError({
+                    'amount_paid': f'Amount paid must be less than total (Rs.{estimated_total}) for PARTIAL status.'
+                })
+
+        if amount_paid and amount_paid > estimated_total:
+            raise serializers.ValidationError({
+                'amount_paid': f'Amount paid cannot exceed total amount (Rs.{estimated_total}).'
+            })
+
+        if payment_status == Purchase.PaymentStatus.FULL and amount_paid:
+            if amount_paid != estimated_total:
+                raise serializers.ValidationError({
+                    'amount_paid': f'For FULL payment, amount_paid must equal Rs.{estimated_total}.'
+                })
 
         # Create purchase instance
         purchase = Purchase.objects.create(**validated_data)
@@ -466,8 +469,8 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
                     file=file
                 )
 
-        # Create automatic payment if needed
-        self._create_automatic_payment(purchase, amount_paid, payment_method)
+        if purchase.payment_status != Purchase.PaymentStatus.PENDING:
+            self._create_automatic_payment(purchase, amount_paid, payment_method)
 
         # Recalculate product quantities
         for product in affected_products:
@@ -490,92 +493,147 @@ class PurchaseSerializer(InventoryMixin, HistoryMixin, serializers.ModelSerializ
 
     @transaction.atomic
     def update(self, instance, validated_data):
-        """Update existing purchase (only if not consumed)"""
+        """
+        Update Purchase with 3-level control:
 
-        # Block payment-related updates
-        forbidden_fields = {'amount_paid', 'payment_method', 'payment_status'}
-        attempted_fields = forbidden_fields.intersection(validated_data.keys())
+        1) FULL UPDATE:
+        Allowed only if:
+        - No payments
+        - No sale consumption
+        - No purchase return
+        - Not fully paid
 
-        if attempted_fields:
-            raise serializers.ValidationError({
-                'payment': 'Payment details (amount paid, payment method, payment status) '
-                           'cannot be updated from purchase update.'
-            })
+        2) HEADER UPDATE ONLY:
+        If payment OR sale OR return exists (but not FULL paid)
+        -> Only supplier and purchase_date allowed
+
+        3) LOCKED:
+        If payment_status == FULL
+        -> No updates allowed
+        """
 
         request = self.context.get('request')
         user = request.user if request and hasattr(request, 'user') else None
 
-        # Check if purchase has been consumed (sold)
-        if Ledger.objects.filter(
-                purchase=instance,
-                remaining_quantity__lt=F('quantity')
-        ).exists():
+        # -------------------------------------------------
+        # 🔴 1️⃣ HARD LOCK IF FULLY PAID
+        # -------------------------------------------------
+        if instance.payment_status == Purchase.PaymentStatus.FULL:
             raise serializers.ValidationError({
-                'non_field_error': ['Cannot update purchase because stock from this purchase has already been sold.']
+                "non_field_errors": [
+                    "This purchase is fully paid and cannot be modified."
+                ]
             })
+
+        # -------------------------------------------------
+        # Check business activity
+        # -------------------------------------------------
+        payment_exists = instance.payments.exists()
+
+        # ✅ Correct sale detection using FIFO link
+        sale_exists = Ledger.objects.filter(
+            entry_type=Ledger.EntryType.SALE,
+            source_purchase_ledger__purchase=instance
+        ).exists()
+
+        return_exists = Ledger.objects.filter(
+            purchase=instance,
+            entry_type=Ledger.EntryType.PURCHASE_RETURN
+        ).exists()
+
+        business_activity_exists = payment_exists or sale_exists or return_exists
+
+        # -------------------------------------------------
+        # 🟡 HEADER ONLY MODE
+        # -------------------------------------------------
+        if business_activity_exists:
+
+            reasons = []
+
+            if payment_exists:
+                reasons.append("payments exist")
+
+            if sale_exists:
+                reasons.append("stock has been sold")
+
+            if return_exists:
+                reasons.append("purchase return exists")
+
+            allowed_fields = {"supplier", "purchase_date", "invoice_number"}
+
+            disallowed_fields = set(validated_data.keys()) - allowed_fields
+
+            if disallowed_fields:
+                raise serializers.ValidationError({
+                    "non_field_errors": [
+                        f"This purchase cannot be fully updated because {', '.join(reasons)}. "
+                        f"Only supplier, purchase_date and invoice_number can be modified."
+                    ]
+                })
+
+            # Apply header-only update
+            for attr in allowed_fields:
+                if attr in validated_data:
+                    setattr(instance, attr, validated_data[attr])
+
+            instance.save()
+
+            return instance
+
+        # -------------------------------------------------
+        # ✅ 3️⃣ FULL UPDATE MODE (No activity)
+        # -------------------------------------------------
 
         # Store old state for history
         old_instance = Purchase.objects.get(pk=instance.pk)
         old_items = list(
-            instance.items.values('product_id', 'product__product_name', 'quantity', 'price')
+            instance.items.values(
+                'product_id',
+                'product__product_name',
+                'quantity',
+                'price'
+            )
         )
 
-        # Extract nested data
-        items_data = validated_data.pop('items', None)
+        items_data = validated_data.pop("items", None)
 
-        # Get old products before deletion
+        # Remove old ledger entries
         old_products = self.delete_ledger_entries(instance)
 
         # Delete old items
         instance.items.all().delete()
 
-        # Update purchase fields (SAFE FIELDS ONLY)
+        # Update all other fields
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
 
-        # Process new items
         new_products = set()
+
         if items_data:
             processed_items = []
+
             for item in items_data:
-                from product.models import Product
-                product = Product.objects.get(id=item['product'])
+                product = Product.objects.get(id=item["product"])
                 processed_items.append({
-                    'product': product,
-                    'quantity': item['quantity'],
-                    'price': item['price']
+                    "product": product,
+                    "quantity": item["quantity"],
+                    "price": item["price"],
                 })
 
-            subtotal, new_products = self.create_ledger_entries(instance, processed_items)
+            subtotal, new_products = self.create_ledger_entries(
+                instance,
+                processed_items
+            )
+
             instance.subtotal = subtotal
             instance.total = subtotal - instance.discount
 
         instance.save()
 
-        # ============================================
-        # Handle NEW attachments from request FILES
-        # ============================================
-        if request and hasattr(request, 'FILES'):
-            files = request.FILES
-            attachment_files = []
-
-            # Collect all attachment files (handles both array and single file patterns)
-            for key in files.keys():
-                if 'attachment' in key.lower():
-                    attachment_files.append(files[key])
-
-            # Create NEW attachment records (don't delete existing ones)
-            for file in attachment_files:
-                PurchaseAttachment.objects.create(
-                    purchase=instance,
-                    file=file
-                )
-
-        # Recalculate quantities for all affected products
+        # Recalculate product quantities
         all_affected = old_products | {p.id for p in new_products}
         for product_id in all_affected:
             try:
-                from product.models import Product
                 product = Product.objects.get(id=product_id)
                 Ledger.recalculate_product_quantity(product)
             except Product.DoesNotExist:
