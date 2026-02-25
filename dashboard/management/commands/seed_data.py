@@ -23,6 +23,7 @@ from decimal import Decimal
 from datetime import timedelta
 import random
 
+from adjustments.models import SaleReturn, PurchaseReturn
 from product.models import Product
 from supplier.models import Supplier
 from customer.models import Customer
@@ -84,15 +85,15 @@ class Command(BaseCommand):
                 inventories = self.create_inventories()
                 self.stdout.write(self.style.SUCCESS(f'✓ Created {len(inventories)} inventories'))
 
-                self.stdout.write('\nGenerating purchase transactions...')
-                purchases = self.create_purchases(suppliers, inventories, products, count, days_back)
-                self.stdout.write(self.style.SUCCESS(f'✓ Created {len(purchases)} purchases'))
+                # self.stdout.write('\nGenerating purchase transactions...')
+                # purchases = self.create_purchases(suppliers, inventories, products, count, days_back)
+                # self.stdout.write(self.style.SUCCESS(f'✓ Created {len(purchases)} purchases'))
+                #
+                # self.stdout.write('\nGenerating sales transactions...')
+                # sales = self.create_sales(customers, inventories, products, count * 2, days_back)
+                # self.stdout.write(self.style.SUCCESS(f'✓ Created {len(sales)} sales'))
 
-                self.stdout.write('\nGenerating sales transactions...')
-                sales = self.create_sales(customers, inventories, products, count * 2, days_back)
-                self.stdout.write(self.style.SUCCESS(f'✓ Created {len(sales)} sales'))
-
-                self.print_summary(products, suppliers, customers, inventories, purchases, sales)
+                self.print_summary(products, suppliers, customers, inventories,[],[])
 
         except Exception as e:
             self.stdout.write(self.style.ERROR(f'\n✗ Error: {str(e)}'))
@@ -100,6 +101,8 @@ class Command(BaseCommand):
 
     def clear_data(self):
         """Clear existing data in dependency order"""
+        PurchaseReturn.objects.all().delete()
+        SaleReturn.objects.all().delete()
         SalePayment.objects.all().delete()
         SaleItem.objects.all().delete()
         Sale.objects.all().delete()
@@ -209,7 +212,7 @@ class Command(BaseCommand):
         }
 
         products = []
-        for name, category, unit in products_data:
+        for name, category, unit in products_data[:2]:
             product, created = Product.objects.get_or_create(
                 product_name=name,
                 defaults={
@@ -254,7 +257,7 @@ class Command(BaseCommand):
                   'Islamabad', 'Rawalpindi', 'Peshawar', 'Sialkot', 'Hyderabad']
 
         suppliers = []
-        for name in supplier_names[:count]:
+        for name in supplier_names[:2]:
             supplier, _ = Supplier.objects.get_or_create(
                 name=name,
                 defaults={
@@ -280,7 +283,7 @@ class Command(BaseCommand):
                   'Wazirabad', 'Narowal', 'Kamoke', 'Daska', 'Pasrur']
 
         customers = []
-        for _ in range(count):
+        for _ in range(count) [:3]:
             first = random.choice(first_names)
             last = random.choice(last_names)
             business = random.choice(business_types)
@@ -311,7 +314,7 @@ class Command(BaseCommand):
         ]
 
         inventories = []
-        for name, location, description in inventories_data:
+        for name, location, description in inventories_data[:1]:
             inventory, _ = Inventory.objects.get_or_create(
                 inventory_name=name,
                 defaults={'location': location, 'description': description}

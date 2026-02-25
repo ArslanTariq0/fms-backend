@@ -504,7 +504,7 @@ class SaleReturnSerializer(serializers.ModelSerializer):
                 sale=original_sale,
                 product=product,
                 entry_type=Ledger.EntryType.SALE,
-            ).order_by("-id")  # most recent consumption first
+            ).order_by("id")
 
             qty_to_restore = quantity
 
