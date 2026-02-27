@@ -62,6 +62,14 @@ class Ledger(models.Model):
         on_delete=models.PROTECT,
         related_name="stock_ledger",
     )
+    supplier = models.ForeignKey(
+        "supplier.Supplier",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='ledger_entries',
+        verbose_name="Supplier"
+    )
     entry_type = models.CharField(
         max_length=20,
         choices=EntryType.choices,
@@ -156,7 +164,7 @@ class Ledger(models.Model):
     # ── Static helpers ────────────────────────────────────────
 
     @staticmethod
-    def recalculate_product_quantity(product):
+    def recalculate_product_quantity(product,supplier=None):
         """
         Recalculates product.quantity from ledger.
         Sums remaining_quantity across all INBOUND batches:
@@ -166,6 +174,7 @@ class Ledger(models.Model):
         """
         qunatity_added = Ledger.objects.filter(
             product=product,
+            supplier=supplier,
             entry_type__in=[
                 Ledger.EntryType.PURCHASE,
                 Ledger.EntryType.ADJ_INCREASE,
@@ -175,14 +184,14 @@ class Ledger(models.Model):
 
         qunatity_subtracted = Ledger.objects.filter(
             product=product,
+            supplier=supplier,
             entry_type__in=[
                 Ledger.EntryType.SALE,
                 Ledger.EntryType.ADJ_DECREASE,
                 Ledger.EntryType.PURCHASE_RETURN,
             ],
         ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
-        print(qunatity_added)
-        print(qunatity_subtracted)
+
         total=qunatity_added-qunatity_subtracted
 
         product.quantity = total

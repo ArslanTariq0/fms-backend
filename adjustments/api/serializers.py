@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from inventory.models import Ledger
 from product.models import Product
+from supplier.models import Supplier
 from adjustments.models import (
     StockAdjustment, StockAdjustmentItem,
     PurchaseReturn, PurchaseReturnItem,
@@ -47,13 +48,17 @@ def _already_returned_from_purchase(product, purchase, exclude_return=None):
     return qs.aggregate(total=Sum("quantity"))["total"] or 0
 
 
-def _already_returned_from_sale(product, sale, exclude_return=None):
-    """Returns total qty already returned by customer from a specific sale."""
+def _already_returned_from_sale(product, sale, exclude_return=None, supplier=None):
+    """Returns total qty already returned by customer from a specific sale.
+    When supplier is given, only counts returns for that supplier's stock.
+    """
     qs = SaleReturnItem.objects.filter(
         sale_return__original_sale=sale,
         sale_return__status=SaleReturn.ReturnStatus.APPROVED,
         product=product,
     )
+    if supplier is not None:
+        qs = qs.filter(supplier=supplier)
     if exclude_return:
         qs = qs.exclude(sale_return=exclude_return)
     return qs.aggregate(total=Sum("quantity"))["total"] or 0
@@ -357,6 +362,7 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
                 inventory=inventory,
                 product=product,
                 purchase=original_purchase,
+                supplier=purchase_return.supplier,
                 entry_type=Ledger.EntryType.PURCHASE_RETURN,  # ← explicit
                 quantity=-quantity,
                 unit_price=price,
@@ -366,7 +372,7 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
 
             PurchaseReturnItem.objects.create(purchase_return=purchase_return, **item_data)
             subtotal += price * quantity
-            Ledger.recalculate_product_quantity(product)
+            Ledger.recalculate_product_quantity(product,None)
 
         if errors:
             raise serializers.ValidationError({"items": errors})
@@ -390,26 +396,33 @@ class PurchaseReturnDetailSerializer(PurchaseReturnSerializer):
 
 class SaleReturnItemSerializer(serializers.ModelSerializer):
     product_name  = serializers.CharField(source="product.product_name", read_only=True)
+    supplier_name = serializers.CharField(source="supplier.name", read_only=True)
+    supplier      = serializers.PrimaryKeyRelatedField(
+        queryset=Supplier.objects.all(), required=False, allow_null=True
+    )
     max_returnable = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = SaleReturnItem
         fields = [
             "id", "product", "product_name",
+            "supplier", "supplier_name",
             "quantity", "price", "max_returnable",
         ]
-        read_only_fields = ["id", "product_name", "max_returnable"]
+        read_only_fields = ["id", "product_name", "supplier_name", "max_returnable"]
 
     def get_max_returnable(self, obj):
-        sale_item = obj.sale_return.original_sale.items.filter(
-            product=obj.product
-        ).first()
+        sale_item_qs = obj.sale_return.original_sale.items.filter(product=obj.product)
+        if obj.supplier_id:
+            sale_item_qs = sale_item_qs.filter(supplier_id=obj.supplier_id)
+        sale_item = sale_item_qs.first()
         if not sale_item:
             return 0
         already = _already_returned_from_sale(
             obj.product,
             obj.sale_return.original_sale,
-            exclude_return=obj.sale_return
+            exclude_return=obj.sale_return,
+            supplier=obj.supplier,
         )
         return max(sale_item.quantity - already, 0)
 
@@ -474,36 +487,51 @@ class SaleReturnSerializer(serializers.ModelSerializer):
         subtotal = Decimal("0")
 
         for item_data in items_data:
-            product = item_data["product"]
+            product  = item_data["product"]
             quantity = item_data["quantity"]
-            price = Decimal(str(item_data["price"]))  # selling price — for credit note value only
+            price    = Decimal(str(item_data["price"]))
+            supplier = item_data.get("supplier")  # Supplier instance or None
 
-            sale_item = original_sale.items.filter(product=product).first()
+            # Find the matching sale item for this product+supplier combination
+            sale_item_qs = original_sale.items.filter(product=product)
+            if supplier:
+                sale_item_qs = sale_item_qs.filter(supplier=supplier)
+            sale_item = sale_item_qs.first()
             if not sale_item:
-                errors.append(f"'{product.product_name}' was not in Sale #{original_sale.id}.")
+                supplier_label = f" (supplier: {supplier.name})" if supplier else ""
+                errors.append(
+                    f"'{product.product_name}'{supplier_label} was not in Sale #{original_sale.id}."
+                )
                 continue
 
-            already_returned = SaleReturnItem.objects.filter(
-                sale_return__original_sale=original_sale,
-                sale_return__status=SaleReturn.ReturnStatus.APPROVED,
-                product=product,
-            ).exclude(sale_return=sale_return).aggregate(
-                total=Sum("quantity")
-            )["total"] or 0
+            # Already returned for this specific product+supplier combo
+            already_returned = _already_returned_from_sale(
+                product, original_sale,
+                exclude_return=sale_return,
+                supplier=supplier,
+            )
 
             max_returnable = sale_item.quantity - already_returned
             if quantity > max_returnable:
+                supplier_label = f" (supplier: {supplier.name})" if supplier else ""
                 errors.append(
-                    f"'{product.product_name}': Cannot return {quantity}. "
+                    f"'{product.product_name}'{supplier_label}: Cannot return {quantity}. "
                     f"Max returnable: {max_returnable}."
                 )
                 continue
 
-            # ── FIFO restoration — one ledger entry per consumption batch ──
-            consumption_entries = Ledger.objects.select_for_update().filter(
+            # ── FIFO restoration — filter by supplier so each return item
+            #    restores to the exact purchase batch it came from ──────────
+            consumption_filter = dict(
                 sale=original_sale,
                 product=product,
                 entry_type=Ledger.EntryType.SALE,
+            )
+            if supplier:
+                consumption_filter["supplier"] = supplier
+
+            consumption_entries = Ledger.objects.select_for_update().filter(
+                **consumption_filter
             ).order_by("id")
 
             qty_to_restore = quantity
@@ -512,10 +540,22 @@ class SaleReturnSerializer(serializers.ModelSerializer):
                 if qty_to_restore <= 0:
                     break
 
-                # How much to restore from THIS specific batch
-                restore = min(abs(entry.quantity), qty_to_restore)
+                # How much has already been returned TO this specific batch
+                # across previous return transactions for this sale
+                already_restored = Ledger.objects.filter(
+                    sale=original_sale,
+                    product=product,
+                    entry_type=Ledger.EntryType.SALE_RETURN,
+                    source_purchase_ledger=entry.source_purchase_ledger,
+                ).aggregate(total=Sum("quantity"))["total"] or 0
 
-                # Determine cost price for this batch
+                max_restorable_from_entry = abs(entry.quantity) - already_restored
+                if max_restorable_from_entry <= 0:
+                    continue
+
+                restore = min(max_restorable_from_entry, qty_to_restore)
+
+                # Determine cost price and restore the source batch
                 if entry.source_purchase_ledger:
                     cost_price = entry.source_purchase_ledger.unit_price
                     source_batch = entry.source_purchase_ledger
@@ -534,24 +574,24 @@ class SaleReturnSerializer(serializers.ModelSerializer):
                         fallback.remaining_quantity += restore
                         fallback.save(update_fields=["remaining_quantity"])
 
-                # ✅ ONE ledger entry PER consumption batch — INSIDE the loop
                 Ledger.objects.create(
                     inventory=inventory,
                     product=product,
                     sale=original_sale,
+                    supplier=source_batch.supplier if source_batch else supplier,
                     entry_type=Ledger.EntryType.SALE_RETURN,
-                    quantity=restore,  # partial qty, not total
-                    unit_price=cost_price,  # correct cost for THIS batch
+                    quantity=restore,
+                    unit_price=cost_price,
                     total_price=cost_price * restore,
-                    remaining_quantity=0,  # available again
-                    source_purchase_ledger=source_batch,  # links back to exact batch
+                    remaining_quantity=0,
+                    source_purchase_ledger=source_batch,
                 )
 
                 qty_to_restore -= restore
 
             SaleReturnItem.objects.create(sale_return=sale_return, **item_data)
             subtotal += price * quantity  # credit note value at selling price
-            Ledger.recalculate_product_quantity(product)
+            Ledger.recalculate_product_quantity(product,supplier)
 
         if errors:
             raise serializers.ValidationError({"items": errors})
@@ -637,6 +677,8 @@ class SaleReturnPreviewSerializer(serializers.Serializer):
                 "product_id":       item.product.id,
                 "product_name":     item.product.product_name,
                 "sold_quantity":    item.quantity,
+                "supplier_name":    item.supplier.name,
+                "supplier_id":    item.supplier.id,
                 "already_returned": already_ret,
                 "max_returnable":   max(item.quantity - already_ret, 0),
                 "unit_price":       str(item.price),

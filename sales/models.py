@@ -101,6 +101,14 @@ class SaleItem(models.Model):
         on_delete=models.PROTECT,
         related_name='sale_items'
     )
+    supplier = models.ForeignKey(
+        "supplier.Supplier",
+        on_delete=models.PROTECT,
+        related_name='sale_items',
+        null=True,
+        blank=True,
+        verbose_name="Supplier"
+    )
     quantity = models.PositiveIntegerField(
         validators=[MinValueValidator(1)],
         verbose_name="Quantity Sold"

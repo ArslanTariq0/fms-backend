@@ -28,11 +28,15 @@ class ProductInfoSerializer(serializers.ModelSerializer):
     def get_inventories(self, obj):
         request = self.context.get('request')
         inventory_id = request.query_params.get('inventory') if request else None
+        supplier_id = request.query_params.get('supplier') if request else None
 
         ledger_qs = Ledger.objects.filter(product=obj,sale__id__isnull=True)
 
         if inventory_id:
             ledger_qs = ledger_qs.filter(inventory_id=inventory_id)
+
+        if supplier_id:
+            ledger_qs = ledger_qs.filter(purchase__supplier_id=supplier_id)
 
         ledger_data = (
             ledger_qs

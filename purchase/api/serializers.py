@@ -36,6 +36,7 @@ class InventoryMixin:
                 inventory=purchase.inventory,
                 product=product,
                 purchase=purchase,
+                supplier=purchase.supplier,
                 entry_type=Ledger.EntryType.PURCHASE,
                 quantity=quantity,
                 unit_price=price,
