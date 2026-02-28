@@ -6,6 +6,7 @@ from decimal import Decimal
 from history.models import SaleHistory
 from inventory.models import Ledger
 from django.utils import timezone
+from utils.update_tier import SaleUpdateTierMixin  # ← new import
 
 
 # ===================================================================
@@ -14,24 +15,29 @@ from django.utils import timezone
 class FIFOMixin:
 
     @staticmethod
-    def consume_stock(product, inventory, sale, quantity):
-        remaining  = quantity
+    def consume_stock(product, inventory, sale, quantity, supplier):
+        remaining = quantity
         total_cost = Decimal("0")
-        consumed   = 0
+        consumed = 0
+
+        batch_filter = dict(
+            product=product,
+            inventory=inventory,
+            entry_type__in=[
+                Ledger.EntryType.PURCHASE,
+                Ledger.EntryType.ADJ_INCREASE,
+                Ledger.EntryType.SALE_RETURN,
+            ],
+            remaining_quantity__gt=0,
+        )
+        # Supplier-aware FIFO: only consume from batches of the specified supplier
+        if supplier is not None:
+            batch_filter["supplier"] = supplier
 
         batches = (
             Ledger.objects
             .select_for_update()
-            .filter(
-                product=product,
-                inventory=inventory,
-                entry_type__in=[                        # ← explicit, not quantity__gt
-                    Ledger.EntryType.PURCHASE,
-                    Ledger.EntryType.ADJ_INCREASE,
-                    Ledger.EntryType.SALE_RETURN,
-                ],
-                remaining_quantity__gt=0,
-            )
+            .filter(**batch_filter)
             .order_by("id")
         )
 
@@ -46,22 +52,26 @@ class FIFOMixin:
                 inventory=inventory,
                 product=product,
                 sale=sale,
-                entry_type=Ledger.EntryType.SALE,       # ← explicit
+                supplier=supplier,
+                entry_type=Ledger.EntryType.SALE,
                 quantity=-take,
-                unit_price=batch.unit_price,            # ← COST price from batch
+                unit_price=batch.unit_price,
                 total_price=take * batch.unit_price,
                 remaining_quantity=0,
                 source_purchase_ledger=batch,
             )
 
             total_cost += take * batch.unit_price
-            consumed   += take
-            remaining  -= take
+            consumed += take
+            remaining -= take
 
         if remaining > 0:
+            supplier_label = f" (supplier #{supplier.id})" if supplier else ""
             raise serializers.ValidationError({
-                "items": [f"Insufficient stock for {product.product_name}. "
-                          f"Available: {consumed}, Requested: {quantity}"]
+                "items": [
+                    f"Insufficient stock for {product.product_name}{supplier_label}. "
+                    f"Available: {consumed}, Requested: {quantity}"
+                ]
             })
 
         return total_cost, consumed
@@ -70,7 +80,7 @@ class FIFOMixin:
     def restore_stock(sale):
         sale_ledgers = (
             Ledger.objects
-            .filter(sale=sale, entry_type=Ledger.EntryType.SALE)  # ← explicit
+            .filter(sale=sale, entry_type=Ledger.EntryType.SALE)
             .select_related("product", "source_purchase_ledger")
         )
         affected_products = set()
@@ -84,7 +94,6 @@ class FIFOMixin:
                 source.remaining_quantity += qty_to_restore
                 source.save(update_fields=["remaining_quantity"])
             else:
-                # Fallback for legacy data
                 fallback = (
                     Ledger.objects
                     .filter(
@@ -104,24 +113,23 @@ class FIFOMixin:
 
 
 class HistoryMixin:
-    """Mixin for history logging"""
 
     @staticmethod
     def serialize_items_for_history(items):
-        """Convert items to dict format for history"""
         return [
             {
-                "product_id": i.get('product_id') or i.get('product'),
-                "product_name": i.get('product__product_name') or i.get('product_name'),
-                "quantity": i.get('quantity'),
-                "price": float(i.get('price', 0))
+                "product_id": item.get('product_id') or item.get('product'),
+                "product_name": item.get('product__product_name') or item.get('product_name'),
+                "supplier_id": item.get('supplier_id'),  # ← NEW
+                "supplier_name": item.get('supplier__name'),
+                "quantity": item.get('quantity'),
+                "price": float(item.get('price', 0)),
             }
-            for i in items
+            for item in items
         ]
 
     @staticmethod
     def log_sale_history(sale, user, old_items, new_items, action, old_instance=None):
-        """Create history log entry"""
         SaleHistory.objects.create(
             sale=sale,
             performed_by=user,
@@ -142,7 +150,7 @@ class HistoryMixin:
             new_total=float(sale.total),
             old_items=old_items,
             new_items=new_items,
-            change_description=f"Sale {action.lower()}"
+            change_description=f"Sale {action.lower()}",
         )
 
 
@@ -150,55 +158,57 @@ class HistoryMixin:
 # SALE ITEM SERIALIZER
 # ===================================================================
 class SaleItemSerializer(serializers.ModelSerializer):
-    """Serializer for individual sale items"""
-
     product_name = serializers.CharField(source='product.product_name', read_only=True)
+    supplier_name = serializers.CharField(source='supplier.name', read_only=True)
 
     class Meta:
         model = SaleItem
-        fields = ['id', 'product', 'product_name', 'quantity', 'price']
-        read_only_fields = ['id', 'product_name']
+        fields = ['id', 'product', 'product_name', 'supplier', 'supplier_name', 'quantity', 'price']
+        read_only_fields = ['id', 'product_name', 'supplier_name']
 
     def validate_quantity(self, value):
-        """Ensure quantity is positive"""
         if value <= 0:
             raise serializers.ValidationError("Quantity must be greater than zero.")
         return value
 
     def validate_price(self, value):
-        """Ensure price is non-negative"""
         if value < 0:
             raise serializers.ValidationError("Price cannot be negative.")
         return value
 
 
 # ===================================================================
-# SALE SERIALIZER (CREATE/UPDATE)
+# SALE SERIALIZER (CREATE / UPDATE)
 # ===================================================================
-class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
+class SaleSerializer(SaleUpdateTierMixin, FIFOMixin, HistoryMixin,
+                     serializers.ModelSerializer):
     """
-    Main serializer for creating and updating sales
-    Handles FIFO inventory consumption and automatic payment creation
+    Main serializer for creating and updating sales.
+
+    Response always includes `update_tier`:
+    {
+        "tier": "FULL" | "HEADER_ONLY" | "LOCKED",
+        "allowed_fields": [...],
+        "reasons": [...]
+    }
+    The frontend uses this to decide which form fields to enable.
     """
 
     items = SaleItemSerializer(many=True)
     customer_name = serializers.CharField(source='customer.name', read_only=True)
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
 
-    # Optional fields for automatic payment creation
     amount_paid = serializers.DecimalField(
-        max_digits=14,
-        decimal_places=2,
-        required=False,
-        write_only=True,
+        max_digits=14, decimal_places=2, required=False, write_only=True
     )
     payment_method = serializers.ChoiceField(
-        choices=SalePayment.PaymentMethod.choices,
-        required=False,
-        write_only=True
+        choices=SalePayment.PaymentMethod.choices, required=False, write_only=True
     )
     paid_amount = serializers.SerializerMethodField(read_only=True)
     method_of_payment = serializers.SerializerMethodField(read_only=True)
+
+    # ── NEW: tier field ────────────────────────────────────────────
+    update_tier = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Sale
@@ -212,136 +222,57 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
             'paid_amount', 'method_of_payment',
             'amount_paid', 'payment_method',
             'items',
-            'created_at', 'updated_at'
+            'update_tier',  # ← new
+            'created_at', 'updated_at',
         ]
         read_only_fields = [
             'id', 'subtotal', 'total',
             'customer_name', 'inventory_name',
-            'created_at', 'updated_at'
+            'created_at', 'updated_at',
         ]
 
+    # ── Validation ─────────────────────────────────────────────────
     def validate(self, attrs):
-        """Validate sale data"""
-        payment_status = attrs.get('payment_status')
-        payment_method = attrs.get('payment_method')
-        amount_paid = attrs.get('amount_paid')
-        items = attrs.get('items', [])
-        discount = attrs.get('discount', Decimal('0'))
-
-        # Validate items exist
-        if not items:
-            raise serializers.ValidationError({
-                'items': 'At least one item is required.'
-            })
-
-        # Validate discount
-        if discount < 0:
-            raise serializers.ValidationError({
-                'discount': 'Discount cannot be negative.'
-            })
-
-        # Calculate estimated total to validate amount_paid
-        estimated_subtotal = sum(
-            Decimal(str(item.get('quantity', 0))) * Decimal(str(item.get('price', 0)))
-            for item in items
-        )
-        # 🚫 Discount cannot exceed subtotal
-        if discount > estimated_subtotal:
-            raise serializers.ValidationError({
-                'discount': f'Discount (Rs.{discount}) cannot be greater than subtotal (Rs.{estimated_subtotal}).'
-            })
-        estimated_total = max(estimated_subtotal - discount, Decimal('0'))
-
-        if estimated_total == 0:
-            raise serializers.ValidationError({
-            '__all__': 'Cannot create a sale with total amount of zero.'
-            })
-
-        # Validate partial payment
-        if payment_status == Sale.PaymentStatus.PARTIAL:
-            if not amount_paid:
-                raise serializers.ValidationError({
-                    'amount_paid': 'Amount paid is required for PARTIAL payment status.'
-                })
-            if amount_paid <= 0:
-                raise serializers.ValidationError({
-                    'amount_paid': 'Amount paid must be greater than zero.'
-                })
-            if amount_paid >= estimated_total:
-                raise serializers.ValidationError({
-                    'amount_paid': f'Amount paid (Rs.{amount_paid}) must be less than total (Rs.{estimated_total}) for PARTIAL payment status.'
-                })
-
-        # Validate amount_paid doesn't exceed total (for all statuses)
-        if amount_paid and amount_paid > estimated_total:
-            raise serializers.ValidationError({
-                'amount_paid': f'Amount paid (Rs.{amount_paid}) cannot exceed total amount (Rs.{estimated_total}).'
-            })
-
-        # Validate full payment
-        if payment_status == Sale.PaymentStatus.FULL and amount_paid:
-            if amount_paid != estimated_total:
-                raise serializers.ValidationError({
-                    'amount_paid': f'For FULL payment status, amount paid must equal total (Rs.{estimated_total}). '
-                                   f'Either set amount_paid to {estimated_total} or use PARTIAL status.'
-                })
-            
-        # PARTIAL
-        if payment_status == Sale.PaymentStatus.PARTIAL:
-            if not payment_method:
-                raise serializers.ValidationError({
-                    'payment_method': 'Payment method is required for PARTIAL payment.'
-                })
-
-        # FULL
-        if payment_status == Sale.PaymentStatus.FULL:
-            if not payment_method:
-                raise serializers.ValidationError({
-                    'payment_method': 'Payment method is required for FULL payment.'
-                })
-           
-
+        discount = attrs.get('discount')
+        if discount is not None and discount < 0:
+            raise serializers.ValidationError({'discount': 'Discount cannot be negative.'})
         return attrs
+
+    # ── SerializerMethodField helpers ──────────────────────────────
     def get_paid_amount(self, obj):
         payment = obj.payments.order_by('-id').first()
         return payment.amount_paid if payment else None
-
 
     def get_method_of_payment(self, obj):
         payment = obj.payments.order_by('-id').first()
         return payment.payment_method if payment else None
 
+    # get_update_tier is provided by SaleUpdateTierMixin
+
+    # ── Payment helper ─────────────────────────────────────────────
     def _create_automatic_payment(self, sale, amount_paid, payment_method):
-        """Create payment automatically during sale creation"""
         if sale.payment_status == Sale.PaymentStatus.PENDING:
             return
-
-        # Determine actual amount
-        if sale.payment_status == Sale.PaymentStatus.FULL:
-            actual_amount = sale.total
-        else:  # PARTIAL
-            actual_amount = amount_paid or Decimal('0')
-
+        actual_amount = (
+            sale.total
+            if sale.payment_status == Sale.PaymentStatus.FULL
+            else amount_paid or Decimal('0')
+        )
         if actual_amount <= 0:
             return
-
-        # Create payment
         SalePayment.objects.create(
             sale=sale,
             payment_date=sale.sale_date,
             amount_paid=actual_amount,
-            payment_method=payment_method 
+            payment_method=payment_method,
         )
-
-        # Update sale status based on actual payment
-        total_paid = actual_amount
-        if total_paid >= sale.total:
+        if actual_amount >= sale.total:
             sale.payment_status = Sale.PaymentStatus.FULL
-        elif total_paid > 0:
+        elif actual_amount > 0:
             sale.payment_status = Sale.PaymentStatus.PARTIAL
-
         sale.save(update_fields=['payment_status'])
 
+    # ── Items helper ───────────────────────────────────────────────
     def _process_sale_items(self, sale, items_data):
         subtotal = Decimal('0')
         affected_products = set()
@@ -350,112 +281,153 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
             product = item_data['product']
             quantity = item_data['quantity']
             unit_price = item_data.get('price')
+            supplier = item_data.get('supplier')
 
             if unit_price is None:
-                raise serializers.ValidationError({
-                    'items': ['Each item must include a valid price.']
-                })
-
+                raise serializers.ValidationError(
+                    {'items': ['Each item must include a valid price.']}
+                )
             unit_price = Decimal(unit_price)
 
             cost, consumed = self.consume_stock(
-                product=product,
-                inventory=sale.inventory,
-                sale=sale,
-                quantity=quantity
+                product=product, inventory=sale.inventory,
+                sale=sale, quantity=quantity, supplier=supplier
             )
-
             SaleItem.objects.create(
-                sale=sale,
-                product=product,
-                quantity=consumed,
-                price=unit_price
+                sale=sale, product=product, quantity=consumed, price=unit_price, supplier=supplier
             )
-
             subtotal += unit_price * Decimal(consumed)
             affected_products.add(product)
 
         return subtotal, affected_products
 
+    # ── CREATE ─────────────────────────────────────────────────────
     @transaction.atomic
     def create(self, validated_data):
-        """Create new sale with FIFO consumption"""
         request = self.context.get('request')
         user = request.user if request and hasattr(request, 'user') else None
-
-        # Extract nested data
         items_data = validated_data.pop('items')
         amount_paid = validated_data.pop('amount_paid', None)
         payment_method = validated_data.pop('payment_method', None)
+        payment_status = validated_data.get('payment_status')
+        discount = validated_data.get('discount', Decimal('0'))
 
-        # Create sale instance
+        if not items_data:
+            raise serializers.ValidationError({'items': 'At least one item is required.'})
+
+        estimated_subtotal = sum(
+            Decimal(str(i.get('quantity', 0))) * Decimal(str(i.get('price', 0)))
+            for i in items_data
+        )
+        if discount > estimated_subtotal:
+            raise serializers.ValidationError({
+                'discount': f'Discount (Rs.{discount}) cannot exceed subtotal (Rs.{estimated_subtotal}).'
+            })
+        estimated_total = estimated_subtotal - discount
+        if estimated_total <= 0:
+            raise serializers.ValidationError(
+                {'__all__': 'Cannot create a sale with total amount of zero.'}
+            )
+
+        if payment_status == Sale.PaymentStatus.PARTIAL:
+            if not amount_paid:
+                raise serializers.ValidationError(
+                    {'amount_paid': 'Amount paid is required for PARTIAL payment.'}
+                )
+            if amount_paid <= 0:
+                raise serializers.ValidationError({'amount_paid': 'Amount must be > 0.'})
+            if amount_paid >= estimated_total:
+                raise serializers.ValidationError(
+                    {'amount_paid': 'Amount must be less than total for PARTIAL payment.'}
+                )
+
+        if payment_status == Sale.PaymentStatus.FULL:
+            if not payment_method:
+                raise serializers.ValidationError(
+                    {'payment_method': 'Payment method is required for FULL payment.'}
+                )
+            if amount_paid and amount_paid != estimated_total:
+                raise serializers.ValidationError(
+                    {'amount_paid': f'For FULL payment, amount must equal Rs.{estimated_total}.'}
+                )
+
         sale = Sale.objects.create(**validated_data)
 
-        # Process items and get subtotal
         subtotal, affected_products = self._process_sale_items(sale, items_data)
-
-        # Update sale totals
         sale.subtotal = subtotal
         sale.total = subtotal - sale.discount
         sale.save(update_fields=['subtotal', 'total'])
 
-        # Create automatic payment if needed
         self._create_automatic_payment(sale, amount_paid, payment_method)
 
-        # Recalculate product quantities
         for product in affected_products:
             Ledger.recalculate_product_quantity(product)
 
-        # Log history
         self.log_sale_history(
-            sale=sale,
-            user=user,
-            old_items=None,
+            sale=sale, user=user, old_items=None,
             new_items=self.serialize_items_for_history(
-                list(sale.items.values('product_id', 'product__product_name', 'quantity', 'price'))
+                list(sale.items.values('product_id', 'product__product_name', 'supplier_id', 'supplier__name',
+                                       'quantity', 'price'))
             ),
-            action="CREATED"
+            action="CREATED",
         )
-
         return sale
 
+    # ── UPDATE ─────────────────────────────────────────────────────
     @transaction.atomic
     def update(self, instance, validated_data):
-        """Update existing sale with FIFO re-calculation"""
-
-        # 🚫 BLOCK PAYMENT-RELATED UPDATES
-        forbidden_fields = {'amount_paid', 'payment_method', 'payment_status'}
-        attempted_fields = forbidden_fields.intersection(validated_data.keys())
-
-        if attempted_fields:
-            raise serializers.ValidationError({
-                'payment': 'Payment details (amount paid, payment method, payment status) '
-                        'cannot be updated from sale update.'
-            })
-
         request = self.context.get('request')
         user = request.user if request and hasattr(request, 'user') else None
 
-        # Store old state for history
+        # 🔴 TIER 3 – LOCKED
+        if instance.payment_status == Sale.PaymentStatus.FULL:
+            raise serializers.ValidationError({
+                "non_field_errors": ["This sale is fully paid and cannot be modified."]
+            })
+
+        payment_exists = instance.payments.exists()
+        return_exists = Ledger.objects.filter(
+            entry_type=Ledger.EntryType.SALE_RETURN, sale=instance
+        ).exists()
+
+        business_activity_exists = payment_exists or return_exists
+
+        # 🟡 TIER 2 – HEADER-ONLY
+        if business_activity_exists:
+            reasons = []
+            if payment_exists: reasons.append("payments exist")
+            if return_exists:  reasons.append("sale return exists")
+
+            allowed_fields = {"customer", "sale_date", "invoice_number"}
+            disallowed_fields = set(validated_data.keys()) - allowed_fields
+            if disallowed_fields:
+                raise serializers.ValidationError({
+                    "non_field_errors": [
+                        f"This sale cannot be fully updated because {', '.join(reasons)}. "
+                        f"Only customer, sale_date and invoice_number can be modified."
+                    ]
+                })
+
+            for attr in allowed_fields:
+                if attr in validated_data:
+                    setattr(instance, attr, validated_data[attr])
+            instance.save()
+            return instance
+
+        # ✅ TIER 1 – FULL UPDATE
         old_instance = Sale.objects.get(pk=instance.pk)
         old_items = list(
-            instance.items.values('product_id', 'product__product_name', 'quantity', 'price')
+            instance.items.values('product_id', 'product__product_name',
+                                  'supplier_id', 'supplier__name',
+                                  'quantity', 'price')
         )
-
-        # Extract nested data
         items_data = validated_data.pop('items', None)
-
-        # Restore stock from previous sale
         old_products = self.restore_stock(instance)
-
-        # Delete old items
         instance.items.all().delete()
 
-        # Update sale fields (SAFE FIELDS ONLY)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
 
-        # Process new items
         new_products = set()
         if items_data:
             subtotal, new_products = self._process_sale_items(instance, items_data)
@@ -464,27 +436,22 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
 
         instance.save()
 
-        # Recalculate quantities for all affected products
-        all_affected = old_products | {p.id for p in new_products}
-        for product_id in all_affected:
+        for product_id in old_products | {p.id for p in new_products}:
             try:
-                product = Product.objects.get(id=product_id)
-                Ledger.recalculate_product_quantity(product)
+                Ledger.recalculate_product_quantity(Product.objects.get(id=product_id))
             except Product.DoesNotExist:
                 pass
 
-        # Log history
         self.log_sale_history(
-            sale=instance,
-            user=user,
+            sale=instance, user=user,
             old_items=self.serialize_items_for_history(old_items),
             new_items=self.serialize_items_for_history(
-                list(instance.items.values('product_id', 'product__product_name', 'quantity', 'price'))
+                list(instance.items.values('product_id', 'product__product_name', 'supplier_id', 'supplier__name',
+                                           'quantity', 'price'))
             ),
             action="UPDATED",
-            old_instance=old_instance
+            old_instance=old_instance,
         )
-
         return instance
 
 
@@ -492,91 +459,67 @@ class SaleSerializer(FIFOMixin, HistoryMixin, serializers.ModelSerializer):
 # SALE PAYMENT SERIALIZER
 # ===================================================================
 class SalePaymentSerializer(serializers.ModelSerializer):
-    """Serializer for sale payments (supports partial payments)"""
-
     sale_total = serializers.DecimalField(
-        source='sale.total',
-        max_digits=14,
-        decimal_places=2,
-        read_only=True
+        source='sale.total', max_digits=14, decimal_places=2, read_only=True
     )
     remaining_balance = serializers.SerializerMethodField()
 
     class Meta:
         model = SalePayment
         fields = [
-            'id',
-            'sale',
-            'sale_total',
-            'payment_date',
-            'amount_paid',
-            'payment_method',
-            'remaining_balance',
-            'created_at',
-            'updated_at',
+            'id', 'sale', 'sale_total',
+            'payment_date', 'amount_paid', 'payment_method',
+            'remaining_balance', 'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'sale_total', 'remaining_balance', 'created_at', 'updated_at']
 
     def get_remaining_balance(self, obj):
-        """Calculate remaining balance after this payment"""
         total_paid = sum(p.amount_paid for p in obj.sale.payments.all())
         return max(obj.sale.total - total_paid, Decimal('0'))
 
     def validate(self, attrs):
-        """Validate payment data"""
         sale = attrs.get('sale') or (self.instance.sale if self.instance else None)
         amount_paid = attrs.get('amount_paid') or (self.instance.amount_paid if self.instance else None)
-        payment_date = attrs.get('payment_date') or (
-        self.instance.payment_date if self.instance else None
-        )
+        payment_date = attrs.get('payment_date') or (self.instance.payment_date if self.instance else None)
 
         if not sale:
             raise serializers.ValidationError({'sale': 'Sale is required.'})
+        if payment_date and payment_date > timezone.localdate():
+            raise serializers.ValidationError(
+                {'payment_date': 'Payment date cannot be in the future.'}
+            )
 
-            # ❌ Future date not allowed
-        if payment_date:
-            today = timezone.localdate()
-            if payment_date > today:
-                raise serializers.ValidationError({
-                    'payment_date': 'Payment date cannot be in the future.'
-                })
-
-        # Calculate already paid (excluding current instance)
-        existing_payments = sale.payments.exclude(pk=self.instance.pk) if self.instance else sale.payments.all()
+        existing_payments = (
+            sale.payments.exclude(pk=self.instance.pk)
+            if self.instance else sale.payments.all()
+        )
         already_paid = sum(p.amount_paid for p in existing_payments)
         remaining = sale.total - already_paid
 
-        # Validate amount
         if amount_paid and amount_paid > remaining:
             raise serializers.ValidationError({
-                'amount_paid': [f'Payment amount (Rs.{amount_paid}) exceeds remaining balance (Rs.{remaining}).']
+                'amount_paid': [f'Payment (Rs.{amount_paid}) exceeds remaining balance (Rs.{remaining}).']
             })
-
         return attrs
 
     def _update_sale_status(self, sale):
-        """Update sale payment status based on total payments"""
         total_paid = sum(p.amount_paid for p in sale.payments.all())
-
         if total_paid >= sale.total:
             sale.payment_status = Sale.PaymentStatus.FULL
         elif total_paid > 0:
             sale.payment_status = Sale.PaymentStatus.PARTIAL
         else:
             sale.payment_status = Sale.PaymentStatus.PENDING
-
         sale.save(update_fields=['payment_status'])
 
     @transaction.atomic
     def create(self, validated_data):
-        """Create new payment and update sale status"""
         payment = super().create(validated_data)
         self._update_sale_status(payment.sale)
         return payment
 
     @transaction.atomic
     def update(self, instance, validated_data):
-        """Update payment and recalculate sale status"""
         payment = super().update(instance, validated_data)
         self._update_sale_status(payment.sale)
         return payment
@@ -586,18 +529,13 @@ class SalePaymentSerializer(serializers.ModelSerializer):
 # SALE DETAIL SERIALIZER (READ-ONLY)
 # ===================================================================
 class SaleDetailSerializer(serializers.ModelSerializer):
-    """
-    Detailed serializer for viewing complete sale information
-    Includes items, payments, and calculated fields
-    """
-
     customer_name = serializers.CharField(source='customer.name', read_only=True)
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
     items = SaleItemSerializer(many=True, read_only=True)
     payments = SalePaymentSerializer(many=True, read_only=True)
-
     total_paid = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
+    update_tier = serializers.SerializerMethodField()
 
     class Meta:
         model = Sale
@@ -609,16 +547,16 @@ class SaleDetailSerializer(serializers.ModelSerializer):
             'payment_status',
             'subtotal', 'discount', 'total',
             'total_paid', 'remaining_amount',
-            'items',
-            'payments',
-            'created_at', 'updated_at'
+            'items', 'payments',
+            'update_tier',  # ← new
+            'created_at', 'updated_at',
         ]
 
     def get_total_paid(self, obj):
-        """Calculate total amount paid"""
-        return sum(payment.amount_paid for payment in obj.payments.all())
+        return sum(p.amount_paid for p in obj.payments.all())
 
     def get_remaining_amount(self, obj):
-        """Calculate remaining balance"""
-        total_paid = self.get_total_paid(obj)
-        return max(obj.total - total_paid, Decimal('0'))
+        return max(obj.total - self.get_total_paid(obj), Decimal('0'))
+
+    def get_update_tier(self, obj):
+        return SaleUpdateTierMixin().get_update_tier(obj)

@@ -62,6 +62,14 @@ class Ledger(models.Model):
         on_delete=models.PROTECT,
         related_name="stock_ledger",
     )
+    supplier = models.ForeignKey(
+        "supplier.Supplier",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='ledger_entries',
+        verbose_name="Supplier"
+    )
     entry_type = models.CharField(
         max_length=20,
         choices=EntryType.choices,
@@ -159,22 +167,23 @@ class Ledger(models.Model):
     def recalculate_product_quantity(product):
         """
         Recalculates product.quantity from ledger.
-        Sums remaining_quantity across all INBOUND batches:
-          - PURCHASE entries
-          - ADJ_INCREASE entries  (previously missed when using purchase_id IS NOT NULL)
-          - SALE_RETURN entries   (stock that came back from customers)
+        product.quantity = total remaining stock across ALL suppliers.
+        Never filter by supplier — that would give a partial, incorrect total.
+
+        Only inbound batch entries carry remaining_quantity > 0:
+          - PURCHASE, ADJ_INCREASE, SALE_RETURN
+        All outbound entries (SALE, ADJ_DECREASE, PURCHASE_RETURN) always
+        have remaining_quantity = 0 by design, so we only need one query.
         """
-        total = Ledger.objects.filter(
+        product.quantity = Ledger.objects.filter(
             product=product,
             entry_type__in=[
                 Ledger.EntryType.PURCHASE,
                 Ledger.EntryType.ADJ_INCREASE,
                 Ledger.EntryType.SALE_RETURN,
-            ],
-            remaining_quantity__gt=0,
+            ]
         ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
 
-        product.quantity = total
         product.save(update_fields=["quantity"])
 
     @staticmethod

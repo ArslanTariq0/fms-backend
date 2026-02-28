@@ -337,6 +337,14 @@ class SaleReturnItem(models.Model):
         on_delete=models.PROTECT,
         related_name="sale_return_items"
     )
+    supplier = models.ForeignKey(
+        "supplier.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="sale_return_items",
+        verbose_name="Supplier"
+    )
     quantity = models.PositiveIntegerField(
         validators=[MinValueValidator(1)],
         verbose_name="Return Quantity"

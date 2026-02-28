@@ -57,15 +57,29 @@ class DashboardAPIView(APIView):
         first_day_of_month = today.replace(day=1)
         first_day_of_year = today.replace(month=1, day=1)
 
-        # Today's sales
-        todays_sales = Sale.objects.filter(
+        # Today's net sales (gross sales minus approved returns on today's sales)
+        todays_gross = Sale.objects.filter(
             sale_date=today
         ).aggregate(total=Sum('total'))['total'] or Decimal('0')
 
-        # Yesterday's sales for comparison
-        yesterdays_sales = Sale.objects.filter(
+        todays_returns = SaleReturn.objects.filter(
+            status='APPROVED',
+            original_sale__sale_date=today,
+        ).aggregate(total=Sum('total'))['total'] or Decimal('0')
+
+        todays_sales = todays_gross - todays_returns
+
+        # Yesterday's net sales (gross sales minus approved returns on yesterday's sales)
+        yesterdays_gross = Sale.objects.filter(
             sale_date=yesterday
         ).aggregate(total=Sum('total'))['total'] or Decimal('0')
+
+        yesterdays_returns = SaleReturn.objects.filter(
+            status='APPROVED',
+            original_sale__sale_date=yesterday,
+        ).aggregate(total=Sum('total'))['total'] or Decimal('0')
+
+        yesterdays_sales = yesterdays_gross - yesterdays_returns
 
         # Calculate percentage change
         if yesterdays_sales > 0:
@@ -94,9 +108,9 @@ class DashboardAPIView(APIView):
         pending_payments = (
             Sale.objects
             .annotate(
-                total_paid=Coalesce(Sum('payments__amount_paid'), 0),
+                total_paid=Coalesce(Sum('payments__amount_paid'), Decimal('0')),
                 remaining_amount=ExpressionWrapper(
-                    F('total') - Coalesce(Sum('payments__amount_paid'), 0),
+                    F('total') - Coalesce(Sum('payments__amount_paid'), Decimal('0')),
                     output_field=DecimalField(max_digits=14, decimal_places=2)
                 )
             )

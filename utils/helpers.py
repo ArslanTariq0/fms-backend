@@ -13,11 +13,12 @@ def get_net_profit(start_date, end_date):
         sale_date__lte=end_date
     ).aggregate(total=Sum('total'))['total'] or Decimal('0')
 
-    # Deduct approved sale returns — credit notes reduce revenue
+    # Deduct approved sale returns — filter by the original sale's date
+    # (consistent with how todaysSales/yesterdaysSales KPIs work)
     sale_returns = SaleReturn.objects.filter(
         status='APPROVED',
-        return_date__gte=start_date,
-        return_date__lte=end_date
+        original_sale__sale_date__gte=start_date,
+        original_sale__sale_date__lte=end_date,
     ).aggregate(total=Sum('total'))['total'] or Decimal('0')
 
     net_revenue = revenue - sale_returns
