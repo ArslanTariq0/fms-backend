@@ -164,17 +164,19 @@ class Ledger(models.Model):
     # ── Static helpers ────────────────────────────────────────
 
     @staticmethod
-    def recalculate_product_quantity(product,supplier=None):
+    def recalculate_product_quantity(product):
         """
         Recalculates product.quantity from ledger.
-        Sums remaining_quantity across all INBOUND batches:
-          - PURCHASE entries
-          - ADJ_INCREASE entries  (previously missed when using purchase_id IS NOT NULL)
-          - SALE_RETURN entries   (stock that came back from customers)
+        product.quantity = total remaining stock across ALL suppliers.
+        Never filter by supplier — that would give a partial, incorrect total.
+
+        Only inbound batch entries carry remaining_quantity > 0:
+          - PURCHASE, ADJ_INCREASE, SALE_RETURN
+        All outbound entries (SALE, ADJ_DECREASE, PURCHASE_RETURN) always
+        have remaining_quantity = 0 by design, so we only need one query.
         """
-        qunatity_added = Ledger.objects.filter(
+        product.quantity = Ledger.objects.filter(
             product=product,
-            supplier=supplier,
             entry_type__in=[
                 Ledger.EntryType.PURCHASE,
                 Ledger.EntryType.ADJ_INCREASE,
@@ -182,19 +184,6 @@ class Ledger(models.Model):
             ]
         ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
 
-        qunatity_subtracted = Ledger.objects.filter(
-            product=product,
-            supplier=supplier,
-            entry_type__in=[
-                Ledger.EntryType.SALE,
-                Ledger.EntryType.ADJ_DECREASE,
-                Ledger.EntryType.PURCHASE_RETURN,
-            ],
-        ).aggregate(total=Sum("remaining_quantity"))["total"] or 0
-
-        total=qunatity_added-qunatity_subtracted
-
-        product.quantity = total
         product.save(update_fields=["quantity"])
 
     @staticmethod

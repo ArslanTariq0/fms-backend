@@ -591,7 +591,7 @@ class SaleReturnSerializer(serializers.ModelSerializer):
 
             SaleReturnItem.objects.create(sale_return=sale_return, **item_data)
             subtotal += price * quantity  # credit note value at selling price
-            Ledger.recalculate_product_quantity(product,supplier)
+            Ledger.recalculate_product_quantity(product)
 
         if errors:
             raise serializers.ValidationError({"items": errors})
