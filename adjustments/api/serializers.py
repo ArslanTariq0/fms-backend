@@ -672,7 +672,7 @@ class SaleReturnPreviewSerializer(serializers.Serializer):
         )
         result = []
         for item in sale.items.all():
-            already_ret = _already_returned_from_sale(item.product, sale)
+            already_ret = _already_returned_from_sale(item.product, sale, supplier=item.supplier)
             result.append({
                 "product_id":       item.product.id,
                 "product_name":     item.product.product_name,
