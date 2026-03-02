@@ -588,6 +588,66 @@
             background: linear-gradient(90deg, #1B3A8C, #2E72D2, #2AB66A);
         }
 
+        /* ── RETURNS TABLE ── */
+        .qty-tag-red {
+            background: #fef2f2;
+            color: #b91c1c;
+            font-size: 9.5px;
+            font-weight: 600;
+            padding: 1.5px 7px;
+            border-radius: 9px;
+            display: inline-block;
+        }
+
+        .return-header {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            border-radius: 6px 6px 0 0;
+            padding: 5px 12px;
+            font-size: 9px;
+            font-weight: 600;
+            color: #b91c1c;
+            margin-top: 8px;
+        }
+
+        .return-header .cn-num {
+            font-size: 10px;
+            font-weight: 700;
+        }
+
+        .return-header .sep {
+            color: #fca5a5;
+        }
+
+        .return-header .reason-tag {
+            margin-left: auto;
+            background: #fff;
+            border: 1px solid #fecaca;
+            border-radius: 9px;
+            padding: 1px 8px;
+            font-size: 8.5px;
+            color: #b91c1c;
+        }
+
+        .return-tbl-wrap {
+            border: 1px solid #fecaca;
+            border-top: none;
+            border-radius: 0 0 7px 7px;
+            overflow: hidden;
+            margin-bottom: 4px;
+        }
+
+        .return-credit-line {
+            text-align: right;
+            font-size: 9.5px;
+            font-weight: 700;
+            color: #b91c1c;
+            padding: 4px 12px 10px;
+        }
+
         @media print {
             body {
                 background: #fff;
@@ -705,6 +765,53 @@
             </table>
         </div>
 
+        <!-- RETURNS / CREDIT NOTES -->
+        {% if has_returns %}
+        <div class="section-sep">
+            <div class="section-sep-line"></div>
+            <span class="section-sep-label" style="color:#b91c1c; border-color:#fecaca; background:#fef2f2;">Returns / Credit Notes</span>
+            <div class="section-sep-line rev"></div>
+        </div>
+
+        {% for sr in sale_returns %}
+        <div class="return-header">
+            <span class="cn-num">
+                Credit Note{% if sr.credit_note_number %} #{{ sr.credit_note_number }}{% else %} #CN-{{ sr.id }}{% endif %}
+            </span>
+            <span class="sep">|</span>
+            <span>{{ sr.return_date|date:"d M Y" }}</span>
+            <span class="reason-tag">{{ sr.get_reason_display }}</span>
+        </div>
+        <div class="return-tbl-wrap">
+            <table>
+                <thead>
+                <tr>
+                    <th style="width:28px;">#</th>
+                    <th>Product</th>
+                    <th>Supplier</th>
+                    <th class="tc" style="width:80px;">Qty Returned</th>
+                    <th class="tr" style="width:95px;">Unit Price</th>
+                    <th class="tr" style="width:95px;">Credit Amount</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% for item in sr.items.all %}
+                <tr {% if forloop.counter|divisibleby:2 %}class="row-alt"{% endif %}>
+                    <td style="color:#aab0c8;">{{ forloop.counter }}</td>
+                    <td class="p-name">{{ item.product.product_name }}</td>
+                    <td>{{ item.supplier.name|default:"-" }}</td>
+                    <td class="td-c"><span class="qty-tag-red">{{ item.quantity }}</span></td>
+                    <td class="td-r p-price">Rs {{ item.price|floatformat:2 }}</td>
+                    <td class="td-r" style="color:#b91c1c; font-weight:600;">- Rs {{ item.line_total|floatformat:2 }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <div class="return-credit-line">Credit Subtotal: - Rs {{ sr.total|floatformat:2 }}</div>
+        {% endfor %}
+        {% endif %}
+
         <!-- FINANCIAL SUMMARY -->
         <div class="section-sep">
             <div class="section-sep-line"></div>
@@ -716,19 +823,26 @@
                 <div class="summary-col">
                     <div class="summary-col-header">Payment Overview</div>
                     <div class="s-card">
-                        <span class="s-label">Invoice Total</span>
-                        <span class="s-val s-val-blue">Rs {{ sale.total|floatformat:2 }}</span>
+                        <span class="s-label">{% if has_returns %}Net Payable{% else %}Invoice Total{% endif %}</span>
+                        <span class="s-val s-val-blue">Rs {% if has_returns %}{{ net_payable|floatformat:2 }}{% else %}{{ sale.total|floatformat:2 }}{% endif %}</span>
                     </div>
                     <div class="s-card">
                         <span class="s-label">Amount Paid</span>
                         <span class="s-val s-val-green">Rs {{ total_paid|floatformat:2 }}</span>
                     </div>
+                    {% if credit_balance > 0 %}
+                    <div class="s-card">
+                        <span class="s-label">Credit Balance</span>
+                        <span class="s-val s-val-green">Rs {{ credit_balance|floatformat:2 }}</span>
+                    </div>
+                    {% else %}
                     <div class="s-card">
                         <span class="s-label">Balance Due</span>
-                        <span class="s-val {% if remaining_amount == 0 %}s-val-green{% else %}s-val-red{% endif %}">
-                            Rs {{ remaining_amount|floatformat:2 }}
+                        <span class="s-val {% if balance_due == 0 %}s-val-green{% else %}s-val-red{% endif %}">
+                            Rs {{ balance_due|floatformat:2 }}
                         </span>
                     </div>
+                    {% endif %}
                 </div>
                 <div class="totals-col">
                     <div class="totals-col-header">Totals</div>
@@ -737,22 +851,38 @@
                         <span class="t-val">Rs {{ sale.subtotal|floatformat:2 }}</span>
                     </div>
                     {% if sale.discount and sale.discount > 0 %}
-                        <div class="t-row">
-                            <span class="t-label">Discount</span>
-                            <span class="t-val t-disc">− Rs {{ sale.discount|floatformat:2 }}</span>
-                        </div>
+                    <div class="t-row">
+                        <span class="t-label">Discount</span>
+                        <span class="t-val t-disc">- Rs {{ sale.discount|floatformat:2 }}</span>
+                    </div>
                     {% endif %}
+                    {% if has_returns %}
+                    <div class="t-row">
+                        <span class="t-label">Sale Total</span>
+                        <span class="t-val">Rs {{ sale.total|floatformat:2 }}</span>
+                    </div>
+                    <div class="t-row">
+                        <span class="t-label" style="color:#b91c1c;">Less: Returns Credit</span>
+                        <span class="t-val t-disc">- Rs {{ total_returns_credit|floatformat:2 }}</span>
+                    </div>
+                    <div class="grand">
+                        <span class="g-label">Net Payable</span>
+                        <span class="g-val">Rs {{ net_payable|floatformat:2 }}</span>
+                    </div>
+                    {% else %}
                     <div class="grand">
                         <span class="g-label">Grand Total</span>
                         <span class="g-val">Rs {{ sale.total|floatformat:2 }}</span>
                     </div>
+                    {% endif %}
                 </div>
             </div>
         </div>
 
         <!-- AMOUNT IN WORDS -->
         <div class="words">
-            <strong>Amount in Words:</strong> {{ amount_in_words }}
+            <strong>{% if has_returns %}Net Payable in Words{% else %}Amount in Words{% endif %}:</strong>
+            {{ amount_in_words }}
         </div>
 
         <!-- SIGNATURES -->

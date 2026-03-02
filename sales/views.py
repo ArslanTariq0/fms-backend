@@ -80,17 +80,33 @@ class SaleInvoiceView(View):
 
         sale = get_object_or_404(
             Sale.objects.select_related("customer", "inventory")
-            .prefetch_related("items__product", "payments"),
+            .prefetch_related("items__product", "items__supplier", "payments"),
             pk=pk,
         )
 
-        # ── Calculated fields ──────────────────────────────────────────────
-        total_paid = sum(p.amount_paid for p in sale.payments.all())
-        remaining_amount = max(sale.total - total_paid, Decimal("0"))
-
-        # Attach line_total to each item (used in template)
+        # ── Sale items ─────────────────────────────────────────────────────
         for item in sale.items.all():
             item.line_total = item.quantity * item.price
+
+        # ── Approved sale returns for this sale ────────────────────────────
+        from adjustments.models import SaleReturn
+        sale_returns = list(
+            SaleReturn.objects
+            .filter(original_sale=sale, status=SaleReturn.ReturnStatus.APPROVED)
+            .prefetch_related("items__product", "items__supplier")
+            .order_by("return_date", "id")
+        )
+        for sr in sale_returns:
+            for item in sr.items.all():
+                item.line_total = item.quantity * item.price
+
+        total_returns_credit = sum(sr.total for sr in sale_returns)
+        net_payable          = max(sale.total - total_returns_credit, Decimal("0"))
+
+        # ── Payment calculations ───────────────────────────────────────────
+        total_paid     = sum(p.amount_paid for p in sale.payments.all())
+        balance_due    = max(net_payable - total_paid, Decimal("0"))
+        credit_balance = max(total_paid - net_payable, Decimal("0"))
 
         # ── Logo as base64 (so WeasyPrint doesn't need to fetch it over HTTP) ──
         from django.conf import settings
@@ -108,12 +124,19 @@ class SaleInvoiceView(View):
         # ── Context ────────────────────────────────────────────────────────
         context = {
             "sale": sale,
-            "total_paid": total_paid,
-            "remaining_amount": remaining_amount,
-            "amount_in_words": amount_to_words(sale.total),
-            "generated_date": timezone.localdate().strftime("%d %b %Y"),
-            "company_name": "AjGroupp",   # ← change or pull from settings
-            "logo_data_uri": logo_data_uri,
+            # returns
+            "sale_returns":          sale_returns,
+            "has_returns":           bool(sale_returns),
+            "total_returns_credit":  total_returns_credit,
+            "net_payable":           net_payable,
+            # payments
+            "total_paid":            total_paid,
+            "balance_due":           balance_due,
+            "credit_balance":        credit_balance,
+            # words reflect net amount after returns
+            "amount_in_words":       amount_to_words(net_payable),
+            "generated_date":        timezone.localdate().strftime("%d %b %Y"),
+            "logo_data_uri":         logo_data_uri,
         }
 
         # ── Render HTML ────────────────────────────────────────────────────
