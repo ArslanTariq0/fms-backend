@@ -623,7 +623,7 @@
             <div class="company-contact">
                 <div class="company-contact-item">
                     <span class="icon">📍</span>
-                    Chak number 708 nehar Wala Chowk Kamalia, Toba Tak Singh, Punjab, Pakistan
+                    Chak number 708 nehar Wala Chowk Kamalia, Toba Tek Singh, Punjab, Pakistan
                 </div>
                 <div class="company-contact-item">
                     <span class="icon">📞</span>
@@ -684,6 +684,7 @@
                 <tr>
                     <th style="width:28px;">#</th>
                     <th>Product</th>
+                    <th>Supplier</th>
                     <th class="tc" style="width:60px;">Qty</th>
                     <th class="tr" style="width:95px;">Unit Price</th>
                     <th class="tr" style="width:95px;">Amount</th>
@@ -694,6 +695,7 @@
                     <tr {% if forloop.counter|divisibleby:2 %}class="row-alt"{% endif %}>
                         <td style="color:#aab0c8;">{{ forloop.counter }}</td>
                         <td class="p-name">{{ item.product.product_name }}</td>
+                        <td class="p-name">{{ item.supplier.name }}</td>
                         <td class="td-c"><span class="qty-tag">{{ item.quantity }}</span></td>
                         <td class="td-r p-price">Rs {{ item.price|floatformat:2 }}</td>
                         <td class="td-r p-total">Rs {{ item.line_total|floatformat:2 }}</td>
@@ -773,7 +775,7 @@
     <!-- FOOTER -->
     <div class="footer">
         <div class="footer-contact">
-            📍 Chak number 708 nehar Wala Chowk Kamalia, Toba Tak Singh, Punjab, Pakistan &nbsp;|&nbsp;
+            📍 Chak number 708 nehar Wala Chowk Kamalia, Toba Tek Singh, Punjab, Pakistan &nbsp;|&nbsp;
             📞 +0315 2222708 &nbsp;|&nbsp;
             ✉ info@ajgroup.com.pk
         </div>

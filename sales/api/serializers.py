@@ -244,6 +244,49 @@ class SaleSerializer(SaleUpdateTierMixin, FIFOMixin, HistoryMixin,
         discount = attrs.get('discount')
         if discount is not None and discount < 0:
             raise serializers.ValidationError({'discount': 'Discount cannot be negative.'})
+
+        items = attrs.get('items', [])
+        inventory = attrs.get('inventory')
+
+        if items and inventory:
+            from collections import defaultdict
+            from django.db.models import Sum
+
+            # Aggregate quantities per (product, supplier) to catch duplicates
+            combo_totals = defaultdict(int)
+            for item in items:
+                key = (item['product'], item.get('supplier'))
+                combo_totals[key] += item['quantity']
+
+            errors = []
+            for (product, supplier), total_qty in combo_totals.items():
+                batch_filter = dict(
+                    product=product,
+                    inventory=inventory,
+                    entry_type__in=[
+                        Ledger.EntryType.PURCHASE,
+                        Ledger.EntryType.ADJ_INCREASE,
+                        Ledger.EntryType.SALE_RETURN,
+                    ],
+                    remaining_quantity__gt=0,
+                )
+                if supplier is not None:
+                    batch_filter['supplier'] = supplier
+
+                available = Ledger.objects.filter(**batch_filter).aggregate(
+                    total=Sum('remaining_quantity')
+                )['total'] or 0
+
+                if total_qty > available:
+                    supplier_label = f" (supplier: {supplier.name})" if supplier else ""
+                    errors.append(
+                        f"'{product.product_name}'{supplier_label}: "
+                        f"requested {total_qty} but only {available} available."
+                    )
+
+            if errors:
+                raise serializers.ValidationError({'items': errors})
+
         return attrs
 
     # ── SerializerMethodField helpers ──────────────────────────────
