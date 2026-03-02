@@ -329,12 +329,12 @@ class PurchaseSerializer(PurchaseUpdateTierMixin, InventoryMixin, HistoryMixin,
         )
         if discount > estimated_subtotal:
             raise serializers.ValidationError({
-                'discount': f'Discount (Rs.{discount}) cannot exceed subtotal (Rs.{estimated_subtotal}).'
+                'discount': [f'Discount (Rs.{discount}) cannot exceed subtotal (Rs.{estimated_subtotal}).']
             })
         estimated_total = estimated_subtotal - discount
         if estimated_total <= 0:
             raise serializers.ValidationError(
-                {'__all__': 'Cannot create a purchase with total amount of zero.'}
+                {'total': ['Cannot create a purchase with total amount of zero.']}
             )
 
         payment_status = validated_data.get('payment_status')

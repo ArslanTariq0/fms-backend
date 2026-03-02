@@ -176,6 +176,14 @@ class SaleItemSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Price cannot be negative.")
         return value
 
+    def validate(self, attrs):
+        if attrs.get('supplier') is None:
+            raise serializers.ValidationError({'supplier': 'Supplier is required for each sale item.'})
+
+        if attrs.get('price') <= 0:
+            raise serializers.ValidationError({'price': 'Unit Price of each sale item should be greater than 0.'})
+        return attrs
+
 
 # ===================================================================
 # SALE SERIALIZER (CREATE / UPDATE)
@@ -236,6 +244,49 @@ class SaleSerializer(SaleUpdateTierMixin, FIFOMixin, HistoryMixin,
         discount = attrs.get('discount')
         if discount is not None and discount < 0:
             raise serializers.ValidationError({'discount': 'Discount cannot be negative.'})
+
+        items = attrs.get('items', [])
+        inventory = attrs.get('inventory')
+
+        if items and inventory:
+            from collections import defaultdict
+            from django.db.models import Sum
+
+            # Aggregate quantities per (product, supplier) to catch duplicates
+            combo_totals = defaultdict(int)
+            for item in items:
+                key = (item['product'], item.get('supplier'))
+                combo_totals[key] += item['quantity']
+
+            errors = []
+            for (product, supplier), total_qty in combo_totals.items():
+                batch_filter = dict(
+                    product=product,
+                    inventory=inventory,
+                    entry_type__in=[
+                        Ledger.EntryType.PURCHASE,
+                        Ledger.EntryType.ADJ_INCREASE,
+                        Ledger.EntryType.SALE_RETURN,
+                    ],
+                    remaining_quantity__gt=0,
+                )
+                if supplier is not None:
+                    batch_filter['supplier'] = supplier
+
+                available = Ledger.objects.filter(**batch_filter).aggregate(
+                    total=Sum('remaining_quantity')
+                )['total'] or 0
+
+                if total_qty > available:
+                    supplier_label = f" (supplier: {supplier.name})" if supplier else ""
+                    errors.append(
+                        f"'{product.product_name}'{supplier_label}: "
+                        f"requested {total_qty} but only {available} available."
+                    )
+
+            if errors:
+                raise serializers.ValidationError({'items': errors})
+
         return attrs
 
     # ── SerializerMethodField helpers ──────────────────────────────
@@ -313,7 +364,7 @@ class SaleSerializer(SaleUpdateTierMixin, FIFOMixin, HistoryMixin,
         discount = validated_data.get('discount', Decimal('0'))
 
         if not items_data:
-            raise serializers.ValidationError({'items': 'At least one item is required.'})
+            raise serializers.ValidationError({'items': ['At least one item is required.']})
 
         estimated_subtotal = sum(
             Decimal(str(i.get('quantity', 0))) * Decimal(str(i.get('price', 0)))
@@ -321,34 +372,34 @@ class SaleSerializer(SaleUpdateTierMixin, FIFOMixin, HistoryMixin,
         )
         if discount > estimated_subtotal:
             raise serializers.ValidationError({
-                'discount': f'Discount (Rs.{discount}) cannot exceed subtotal (Rs.{estimated_subtotal}).'
+                'discount': [f'Discount (Rs.{discount}) cannot exceed subtotal (Rs.{estimated_subtotal}).']
             })
         estimated_total = estimated_subtotal - discount
         if estimated_total <= 0:
             raise serializers.ValidationError(
-                {'__all__': 'Cannot create a sale with total amount of zero.'}
+                {'total': ['Cannot create a sale with total amount of zero.']}
             )
 
         if payment_status == Sale.PaymentStatus.PARTIAL:
             if not amount_paid:
                 raise serializers.ValidationError(
-                    {'amount_paid': 'Amount paid is required for PARTIAL payment.'}
+                    {'amount_paid': ['Amount paid is required for PARTIAL payment.']}
                 )
             if amount_paid <= 0:
-                raise serializers.ValidationError({'amount_paid': 'Amount must be > 0.'})
+                raise serializers.ValidationError({'amount_paid': ['Amount must be greater than 0.']})
             if amount_paid >= estimated_total:
                 raise serializers.ValidationError(
-                    {'amount_paid': 'Amount must be less than total for PARTIAL payment.'}
+                    {'amount_paid': ['Amount must be less than total for PARTIAL payment.']}
                 )
 
         if payment_status == Sale.PaymentStatus.FULL:
             if not payment_method:
                 raise serializers.ValidationError(
-                    {'payment_method': 'Payment method is required for FULL payment.'}
+                    {'payment_method': ['Payment method is required for FULL payment.']}
                 )
             if amount_paid and amount_paid != estimated_total:
                 raise serializers.ValidationError(
-                    {'amount_paid': f'For FULL payment, amount must equal Rs.{estimated_total}.'}
+                    {'amount_paid': [f'For FULL payment, amount must equal Rs.{estimated_total}.']}
                 )
 
         sale = Sale.objects.create(**validated_data)
