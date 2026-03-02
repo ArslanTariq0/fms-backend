@@ -5,7 +5,9 @@ from django.views import View
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from decimal import Decimal
+import base64
 import math
+import os
 
 
 # ---------------------------------------------------------------------------
@@ -90,6 +92,19 @@ class SaleInvoiceView(View):
         for item in sale.items.all():
             item.line_total = item.quantity * item.price
 
+        # ── Logo as base64 (so WeasyPrint doesn't need to fetch it over HTTP) ──
+        from django.conf import settings
+        logo_data_uri = ""
+        for static_dir in [
+            *getattr(settings, "STATICFILES_DIRS", []),
+            getattr(settings, "STATIC_ROOT", ""),
+        ]:
+            logo_path = os.path.join(str(static_dir), "images", "aj_logo.png")
+            if os.path.exists(logo_path):
+                with open(logo_path, "rb") as f:
+                    logo_data_uri = "data:image/png;base64," + base64.b64encode(f.read()).decode()
+                break
+
         # ── Context ────────────────────────────────────────────────────────
         context = {
             "sale": sale,
@@ -98,6 +113,7 @@ class SaleInvoiceView(View):
             "amount_in_words": amount_to_words(sale.total),
             "generated_date": timezone.localdate().strftime("%d %b %Y"),
             "company_name": "AjGroupp",   # ← change or pull from settings
+            "logo_data_uri": logo_data_uri,
         }
 
         # ── Render HTML ────────────────────────────────────────────────────
