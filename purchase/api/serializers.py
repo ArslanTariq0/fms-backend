@@ -347,10 +347,7 @@ class PurchaseSerializer(PurchaseUpdateTierMixin, InventoryMixin, HistoryMixin,
                 raise serializers.ValidationError(
                     {'amount_paid': 'Amount paid must be > 0.'}
                 )
-            if amount_paid >= estimated_total:
-                raise serializers.ValidationError(
-                    {'amount_paid': f'Must be less than total (Rs.{estimated_total}) for PARTIAL.'}
-                )
+            # If amount_paid covers the full total, auto-promote to FULL — no error needed.
         if amount_paid and amount_paid > estimated_total:
             raise serializers.ValidationError(
                 {'amount_paid': f'Cannot exceed total (Rs.{estimated_total}).'}
@@ -423,13 +420,18 @@ class PurchaseSerializer(PurchaseUpdateTierMixin, InventoryMixin, HistoryMixin,
             if sale_exists:     reasons.append("stock has been sold")
             if return_exists:   reasons.append("purchase return exists")
 
-            allowed_fields = {"supplier", "purchase_date", "invoice_number"}
+            # supplier is locked once stock has been sold
+            allowed_fields = {"purchase_date", "invoice_number"}
+            if not sale_exists:
+                allowed_fields.add("supplier")
+
             disallowed_fields = set(validated_data.keys()) - allowed_fields
             if disallowed_fields:
+                allowed_label = ", ".join(sorted(allowed_fields))
                 raise serializers.ValidationError({
                     "non_field_errors": [
                         f"This purchase cannot be fully updated because {', '.join(reasons)}. "
-                        f"Only supplier, purchase_date and invoice_number can be modified."
+                        f"Only {allowed_label} can be modified."
                     ]
                 })
 
@@ -437,6 +439,12 @@ class PurchaseSerializer(PurchaseUpdateTierMixin, InventoryMixin, HistoryMixin,
                 if attr in validated_data:
                     setattr(instance, attr, validated_data[attr])
             instance.save()
+
+            # Sync supplier on ledger entries (PURCHASE + PURCHASE_RETURN rows)
+            # Safe: sale_exists is False here, so no SALE ledger rows exist for this purchase.
+            if 'supplier' in validated_data:
+                Ledger.objects.filter(purchase=instance).update(supplier=instance.supplier)
+
             return instance
 
         # ✅ TIER 1 – FULL UPDATE

@@ -71,9 +71,13 @@ class PurchaseUpdateTierMixin:
 
         # ── Tier 2: Header-only ─────────────────────────────────────
         if reasons:
+            # supplier is locked once stock has been sold
+            allowed_fields = ["purchase_date", "invoice_number"]
+            if not sale_exists:
+                allowed_fields.insert(0, "supplier")
             return {
                 "tier": "HEADER_ONLY",
-                "allowed_fields": ["supplier", "purchase_date", "invoice_number"],
+                "allowed_fields": allowed_fields,
                 "reasons": reasons,
             }
 

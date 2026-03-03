@@ -387,10 +387,7 @@ class SaleSerializer(SaleUpdateTierMixin, FIFOMixin, HistoryMixin,
                 )
             if amount_paid <= 0:
                 raise serializers.ValidationError({'amount_paid': ['Amount must be greater than 0.']})
-            if amount_paid >= estimated_total:
-                raise serializers.ValidationError(
-                    {'amount_paid': ['Amount must be less than total for PARTIAL payment.']}
-                )
+            # If amount_paid covers the full total, auto-promote to FULL — no error needed.
 
         if payment_status == Sale.PaymentStatus.FULL:
             if not payment_method:
