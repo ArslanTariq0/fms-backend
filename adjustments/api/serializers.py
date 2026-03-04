@@ -341,6 +341,7 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
                 continue
 
             # Reduce remaining_quantity from PURCHASE batch (LIFO for returns)
+            # and create a Ledger entry per batch at the original effective cost
             batches = Ledger.objects.select_for_update().filter(
                 purchase=original_purchase,
                 product=product,
@@ -355,23 +356,25 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
                 remove = min(batch.remaining_quantity, qty_to_remove)
                 batch.remaining_quantity -= remove
                 batch.save(update_fields=["remaining_quantity"])
+
+                # Use batch.unit_price (effective discounted cost) so the
+                # PURCHASE_RETURN entry mirrors exactly what was recorded on
+                # the original PURCHASE ledger entry.
+                Ledger.objects.create(
+                    inventory=inventory,
+                    product=product,
+                    purchase=original_purchase,
+                    supplier=purchase_return.supplier,
+                    entry_type=Ledger.EntryType.PURCHASE_RETURN,
+                    quantity=-remove,
+                    unit_price=batch.unit_price,
+                    total_price=batch.unit_price * remove,
+                    remaining_quantity=0,
+                )
                 qty_to_remove -= remove
 
-            # Negative entry — stock leaving to supplier
-            Ledger.objects.create(
-                inventory=inventory,
-                product=product,
-                purchase=original_purchase,
-                supplier=purchase_return.supplier,
-                entry_type=Ledger.EntryType.PURCHASE_RETURN,  # ← explicit
-                quantity=-quantity,
-                unit_price=price,
-                total_price=price * quantity,
-                remaining_quantity=0,
-            )
-
             PurchaseReturnItem.objects.create(purchase_return=purchase_return, **item_data)
-            subtotal += price * quantity
+            subtotal += price * quantity  # debit note value at original purchase price
             Ledger.recalculate_product_quantity(product)
 
         if errors:

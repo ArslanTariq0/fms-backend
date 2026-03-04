@@ -16,7 +16,7 @@ from utils.update_tier import PurchaseUpdateTierMixin  # ← new import
 class InventoryMixin:
 
     @staticmethod
-    def create_ledger_entries(purchase, items_data):
+    def create_ledger_entries(purchase, items_data, discount=Decimal("0")):
         subtotal = Decimal("0")
         affected_products = set()
 
@@ -34,6 +34,19 @@ class InventoryMixin:
                 expiry_date=expiry_date,
             )
 
+            subtotal += price * quantity
+            affected_products.add(product)
+
+        # Allocate discount proportionally across items for accurate COGS
+        discount_ratio = (discount / subtotal) if subtotal > 0 else Decimal("0")
+
+        for item_data in items_data:
+            product = item_data["product"]
+            quantity = item_data["quantity"]
+            price = Decimal(str(item_data["price"]))
+            effective_unit_price = price * (1 - discount_ratio)
+            effective_total_price = effective_unit_price * quantity
+
             Ledger.objects.create(
                 inventory=purchase.inventory,
                 product=product,
@@ -41,13 +54,10 @@ class InventoryMixin:
                 supplier=purchase.supplier,
                 entry_type=Ledger.EntryType.PURCHASE,
                 quantity=quantity,
-                unit_price=price,
-                total_price=price * quantity,
+                unit_price=effective_unit_price,
+                total_price=effective_total_price,
                 remaining_quantity=quantity,
             )
-
-            subtotal += price * quantity
-            affected_products.add(product)
 
         return subtotal, affected_products
 
@@ -389,7 +399,7 @@ class PurchaseSerializer(PurchaseUpdateTierMixin, InventoryMixin, HistoryMixin,
              'quantity': i['quantity'], 'price': i['price'], 'expiry_date':i['expiry_date']}
             for i in items_data
         ]
-        subtotal, affected_products = self.create_ledger_entries(purchase, processed_items)
+        subtotal, affected_products = self.create_ledger_entries(purchase, processed_items, purchase.discount)
         purchase.subtotal = subtotal
         purchase.total = subtotal - purchase.discount
         purchase.save(update_fields=['subtotal', 'total'])
@@ -490,7 +500,7 @@ class PurchaseSerializer(PurchaseUpdateTierMixin, InventoryMixin, HistoryMixin,
                  'quantity': i['quantity'], 'price': i['price']}
                 for i in items_data
             ]
-            subtotal, new_products = self.create_ledger_entries(instance, processed_items)
+            subtotal, new_products = self.create_ledger_entries(instance, processed_items, instance.discount)
             instance.subtotal = subtotal
             instance.total = subtotal - instance.discount
 
