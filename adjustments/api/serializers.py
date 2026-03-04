@@ -372,7 +372,7 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
 
             PurchaseReturnItem.objects.create(purchase_return=purchase_return, **item_data)
             subtotal += price * quantity
-            Ledger.recalculate_product_quantity(product,None)
+            Ledger.recalculate_product_quantity(product)
 
         if errors:
             raise serializers.ValidationError({"items": errors})
