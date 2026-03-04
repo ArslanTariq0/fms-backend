@@ -37,4 +37,7 @@ urlpatterns = [
     path('api/', include('dashboard.urls')),
     path("api/", include("adjustments.urls")),
 
+    # Notifications
+    path("api/", include("notifications.urls")),
+
 ]+ static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)

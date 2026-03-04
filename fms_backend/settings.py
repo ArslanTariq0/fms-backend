@@ -49,6 +49,10 @@ INSTALLED_APPS = [
     "history",
     "dashboard",
     "adjustments",
+    "notifications",
+
+    # Task queue
+    "huey.contrib.djhuey",
 ]
 
 # --------------------------------------------------
@@ -192,6 +196,35 @@ MEDIA_URL = "/media/"
 # --------------------------------------------------
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+
+# --------------------------------------------------
+# HUEY — Task Queue (cron jobs)
+# --------------------------------------------------
+HUEY = {
+    "huey_class": "huey.RedisHuey",
+    "name": str(DATABASES["default"]["NAME"]),
+    "results": True,
+    "store_none": False,
+    "immediate": False,
+    "utc": True,
+    "blocking": True,
+    "url": os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/?db=1"),
+    "consumer": {
+        "workers": 1,
+        "worker_type": "thread",
+        "initial_delay": 0.1,
+        "backoff": 1.15,
+        "max_delay": 10.0,
+        "scheduler_interval": 1,
+        "periodic": True,
+        "check_worker_health": True,
+        "health_check_interval": 1,
+    },
+}
+
+# Expiry notification thresholds (days before expiry date)
+EXPIRY_WARNING_DAYS  = 30   # yellow warning
+EXPIRY_CRITICAL_DAYS = 7    # red critical
 
 CORS_ALLOW_ALL_ORIGINS = True
 CORS_ALLOW_CREDENTIALS = True

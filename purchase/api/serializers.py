@@ -24,12 +24,14 @@ class InventoryMixin:
             product = item_data["product"]
             quantity = item_data["quantity"]
             price = Decimal(str(item_data["price"]))
+            expiry_date = item_data.get("expiry_date")
 
             PurchaseItem.objects.create(
                 purchase=purchase,
                 product=product,
                 quantity=quantity,
                 price=price,
+                expiry_date=expiry_date,
             )
 
             Ledger.objects.create(
@@ -109,7 +111,7 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = PurchaseItem
-        fields = ['id', 'product', 'product_name', 'quantity', 'price', 'remaining_quantity']
+        fields = ['id', 'product', 'product_name', 'quantity', 'price', 'remaining_quantity', 'expiry_date']
         read_only_fields = ['id', 'product_name', 'remaining_quantity']
 
     def get_remaining_quantity(self, obj):
@@ -250,6 +252,7 @@ class PurchaseSerializer(PurchaseUpdateTierMixin, InventoryMixin, HistoryMixin,
                 if field not in item:
                     raise serializers.ValidationError(f"Item {idx}: {field} is required")
             try:
+                from datetime import date
                 product_id = int(item['product'])
                 quantity = int(item['quantity'])
                 price = Decimal(str(item['price']))
@@ -264,6 +267,27 @@ class PurchaseSerializer(PurchaseUpdateTierMixin, InventoryMixin, HistoryMixin,
                 item['product'] = product_id
                 item['quantity'] = quantity
                 item['price'] = price
+
+                # Optional expiry_date
+                raw_expiry = item.get('expiry_date')
+                if raw_expiry:
+                    if isinstance(raw_expiry, str):
+                        from datetime import datetime
+                        try:
+                            item['expiry_date'] = datetime.strptime(raw_expiry, '%Y-%m-%d').date()
+                        except ValueError:
+                            raise serializers.ValidationError(
+                                f"Item {idx}: expiry_date must be in YYYY-MM-DD format"
+                            )
+                    elif isinstance(raw_expiry, date):
+                        item['expiry_date'] = raw_expiry
+                    if item['expiry_date'] <= date.today():
+                        raise serializers.ValidationError(
+                            f"Item {idx}: expiry_date must be in the future"
+                        )
+                else:
+                    item['expiry_date'] = None
+
             except (ValueError, TypeError) as e:
                 raise serializers.ValidationError(f"Item {idx}: invalid data – {e}")
 
@@ -362,7 +386,7 @@ class PurchaseSerializer(PurchaseUpdateTierMixin, InventoryMixin, HistoryMixin,
 
         processed_items = [
             {'product': Product.objects.get(id=i['product']),
-             'quantity': i['quantity'], 'price': i['price']}
+             'quantity': i['quantity'], 'price': i['price'], 'expiry_date':i['expiry_date']}
             for i in items_data
         ]
         subtotal, affected_products = self.create_ledger_entries(purchase, processed_items)

@@ -158,6 +158,12 @@ class PurchaseItem(models.Model):
         verbose_name="Price per Unit",
         null=True
     )
+    expiry_date = models.DateField(
+        null=True,
+        blank=True,
+        verbose_name="Expiry Date",
+        help_text="Optional. Set this if the purchased stock has an expiry date."
+    )
 
     class Meta:
         verbose_name = "Purchase Item"
