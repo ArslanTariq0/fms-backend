@@ -68,7 +68,7 @@ def _build_notification_payload(item, ntype, today):
     return title, message
 
 
-@db_periodic_task(crontab(minute="0", hour="0"))
+@db_periodic_task(crontab(minute="*/5"))
 def check_expiring_stock():
     """
     Runs daily at midnight.
