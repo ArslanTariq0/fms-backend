@@ -12,13 +12,19 @@ class Product(WithTimeStamps):
     class UnitOfMeasureChoices(models.TextChoices):
         GRAM = 'gram', 'Gram'
         KG = 'kg', 'Kg'
-        HALFKG = 'halfkg', 'Half Kg'
+        HALF_KG = 'half_kg', 'Half Kg'
         PACKET = 'packet', 'Packet'
-        FORTYKG = '40kg', '40 Kg'
+        FORTY_KG = '40kg', '40 Kg'
         LITER = 'liter', 'Liter'
         BAG = 'bag', 'Bag'
         BOTTLE = 'bottle', 'Bottle'
-        KAN = 'kan', 'Kan'
+        CAN_10LT = 'can_10lt', 'Can 10Lt'
+        CAN_20LT = 'can_20lt', 'Can 20Lt'
+        CAN_4LT = 'can_4lt', 'Can 4Lt'
+        CAN_3LT = 'can_3lt', 'Can 3Lt'
+        CAN_2LT = 'can_2lt', 'Can 2Lt'
+        CAN_1LT = 'can_1lt', 'Can 1Lt'
+        CAN = 'can', 'Can'
 
     product_name = models.CharField(max_length=255,unique=True)
     product_category = models.CharField(max_length=20,choices=CategoryChoices.choices)
