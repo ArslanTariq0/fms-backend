@@ -117,11 +117,12 @@ class HistoryMixin:
 # ===================================================================
 class PurchaseItemSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.product_name', read_only=True)
+    sku = serializers.CharField(source='product.sku', read_only=True)
     remaining_quantity = serializers.SerializerMethodField()
 
     class Meta:
         model = PurchaseItem
-        fields = ['id', 'product', 'product_name', 'quantity', 'price', 'remaining_quantity', 'expiry_date']
+        fields = ['id', 'product', 'product_name', 'quantity', 'price', 'remaining_quantity', 'expiry_date','sku']
         read_only_fields = ['id', 'product_name', 'remaining_quantity']
 
     def get_remaining_quantity(self, obj):

@@ -27,6 +27,7 @@ class Product(WithTimeStamps):
         CAN = 'can', 'Can'
 
     product_name = models.CharField(max_length=255,unique=True)
+    sku = models.CharField(max_length=100, unique=True, null=True, blank=True)
     product_category = models.CharField(max_length=20,choices=CategoryChoices.choices)
     unit_of_measure = models.CharField(max_length=20,choices=UnitOfMeasureChoices.choices)
     is_active = models.BooleanField(default=True)

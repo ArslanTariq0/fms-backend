@@ -159,11 +159,12 @@ class HistoryMixin:
 # ===================================================================
 class SaleItemSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source='product.product_name', read_only=True)
+    sku = serializers.CharField(source='product.sku', read_only=True)
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
 
     class Meta:
         model = SaleItem
-        fields = ['id', 'product', 'product_name', 'supplier', 'supplier_name', 'quantity', 'price']
+        fields = ['id', 'product', 'product_name', 'supplier', 'supplier_name', 'quantity', 'price','sku']
         read_only_fields = ['id', 'product_name', 'supplier_name']
 
     def validate_quantity(self, value):

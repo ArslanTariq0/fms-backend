@@ -222,15 +222,16 @@ class StockAdjustmentDetailSerializer(StockAdjustmentSerializer):
 
 class PurchaseReturnItemSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.product_name", read_only=True)
+    sku = serializers.CharField(source="product.sku", read_only=True)
     max_returnable = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = PurchaseReturnItem
         fields = [
-            "id", "product", "product_name",
+            "id", "product", "product_name", "sku",
             "quantity", "price", "max_returnable",
         ]
-        read_only_fields = ["id", "product_name", "max_returnable"]
+        read_only_fields = ["id", "product_name", "sku", "max_returnable"]
 
     def get_max_returnable(self, obj):
         available = _get_available_stock_for_purchase(
@@ -399,6 +400,7 @@ class PurchaseReturnDetailSerializer(PurchaseReturnSerializer):
 
 class SaleReturnItemSerializer(serializers.ModelSerializer):
     product_name  = serializers.CharField(source="product.product_name", read_only=True)
+    sku = serializers.CharField(source="product.sku", read_only=True)
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     supplier      = serializers.PrimaryKeyRelatedField(
         queryset=Supplier.objects.all(), required=False, allow_null=True
@@ -408,11 +410,11 @@ class SaleReturnItemSerializer(serializers.ModelSerializer):
     class Meta:
         model = SaleReturnItem
         fields = [
-            "id", "product", "product_name",
+            "id", "product", "product_name", "sku",
             "supplier", "supplier_name",
             "quantity", "price", "max_returnable",
         ]
-        read_only_fields = ["id", "product_name", "supplier_name", "max_returnable"]
+        read_only_fields = ["id", "product_name", "sku", "supplier_name", "max_returnable"]
 
     def get_max_returnable(self, obj):
         sale_item_qs = obj.sale_return.original_sale.items.filter(product=obj.product)
@@ -641,6 +643,7 @@ class PurchaseReturnPreviewSerializer(serializers.Serializer):
             result.append({
                 "product_id":       item.product.id,
                 "product_name":     item.product.product_name,
+                "sku":              item.product.sku,
                 "original_quantity": item.quantity,
                 "sold_quantity":    item.quantity - available,
                 "already_returned": already_ret,
@@ -679,9 +682,10 @@ class SaleReturnPreviewSerializer(serializers.Serializer):
             result.append({
                 "product_id":       item.product.id,
                 "product_name":     item.product.product_name,
+                "sku":              item.product.sku,
                 "sold_quantity":    item.quantity,
                 "supplier_name":    item.supplier.name,
-                "supplier_id":    item.supplier.id,
+                "supplier_id":      item.supplier.id,
                 "already_returned": already_ret,
                 "max_returnable":   max(item.quantity - already_ret, 0),
                 "unit_price":       str(item.price),
