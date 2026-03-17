@@ -1,13 +1,17 @@
+import logging
 from rest_framework import serializers
 from purchase.models import Purchase, PurchaseItem, PurchasePayment, PurchaseAttachment
 from product.models import Product
 from inventory.models import Ledger
 from history.models import PurchaseHistory
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Sum
 from decimal import Decimal
 from django.utils import timezone
 from utils.update_tier import PurchaseUpdateTierMixin  # ← new import
+from adjustments.models import PurchaseReturnItem
+
+logger = logging.getLogger(__name__)
 
 
 # ===================================================================
@@ -142,6 +146,50 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
         if value < 0:
             raise serializers.ValidationError("Price cannot be negative.")
         return value
+
+
+# ===================================================================
+# PURCHASE ITEM DETAIL SERIALIZER (READ-ONLY — used in PurchaseDetailSerializer)
+# ===================================================================
+class PurchaseItemDetailSerializer(PurchaseItemSerializer):
+    original_quantity = serializers.SerializerMethodField()
+    returned_quantity = serializers.SerializerMethodField()
+    net_quantity = serializers.SerializerMethodField()
+    original_total = serializers.SerializerMethodField()
+    returned_amount = serializers.SerializerMethodField()
+    net_total = serializers.SerializerMethodField()
+
+    class Meta(PurchaseItemSerializer.Meta):
+        fields = PurchaseItemSerializer.Meta.fields + [
+            'original_quantity', 'returned_quantity', 'net_quantity',
+            'original_total', 'returned_amount', 'net_total',
+        ]
+
+    def get_original_quantity(self, obj):
+        return obj.quantity
+
+    def get_returned_quantity(self, obj):
+        return self.context.get('purchase_return_map', {}).get(obj.product_id, 0)
+
+    def get_net_quantity(self, obj):
+        net = obj.quantity - self.get_returned_quantity(obj)
+        if net < 0:
+            logger.warning(
+                "Data integrity: net_quantity < 0 for PurchaseItem id=%s (purchase=%s, product=%s)",
+                obj.id, obj.purchase_id, obj.product_id,
+            )
+        return max(net, 0)
+
+    def get_original_total(self, obj):
+        price = obj.price or Decimal('0')
+        return (obj.quantity * price).quantize(Decimal('0.01'))
+
+    def get_returned_amount(self, obj):
+        price = obj.price or Decimal('0')
+        return (self.get_returned_quantity(obj) * price).quantize(Decimal('0.01'))
+
+    def get_net_total(self, obj):
+        return (self.get_original_total(obj) - self.get_returned_amount(obj)).quantize(Decimal('0.01'))
 
 
 # ===================================================================
@@ -606,11 +654,14 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
 class PurchaseDetailSerializer(serializers.ModelSerializer):
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     inventory_name = serializers.CharField(source='inventory.inventory_name', read_only=True)
-    items = PurchaseItemSerializer(many=True, read_only=True)
+    items = PurchaseItemDetailSerializer(many=True, read_only=True)
     payments = PurchasePaymentSerializer(many=True, read_only=True)
     attachments = PurchaseAttachmentSerializer(many=True, read_only=True)
     total_paid = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
+    original_total = serializers.SerializerMethodField()
+    total_returned_amount = serializers.SerializerMethodField()
+    net_total = serializers.SerializerMethodField()
     update_tier = serializers.SerializerMethodField()
 
     class Meta:
@@ -622,11 +673,19 @@ class PurchaseDetailSerializer(serializers.ModelSerializer):
             'purchase_date',
             'payment_status', 'attachments',
             'subtotal', 'discount', 'total',
+            'original_total', 'total_returned_amount', 'net_total',
             'total_paid', 'remaining_amount',
             'items', 'payments',
-            'update_tier',  # ← new
+            'update_tier',
             'created_at', 'updated_at',
         ]
+
+    def to_representation(self, instance):
+        return_qs = PurchaseReturnItem.objects.filter(
+            purchase_return__original_purchase=instance
+        ).values('product_id').annotate(total=Sum('quantity'))
+        self.context['purchase_return_map'] = {r['product_id']: r['total'] for r in return_qs}
+        return super().to_representation(instance)
 
     def get_total_paid(self, obj):
         return sum(p.amount_paid for p in obj.payments.all())
@@ -634,6 +693,22 @@ class PurchaseDetailSerializer(serializers.ModelSerializer):
     def get_remaining_amount(self, obj):
         return max(obj.total - self.get_total_paid(obj), Decimal('0'))
 
-    # Delegate to the mixin logic (re-used here for consistency)
+    def get_original_total(self, obj):
+        return sum(
+            (item.quantity * (item.price or Decimal('0')) for item in obj.items.all()),
+            Decimal('0'),
+        ).quantize(Decimal('0.01'))
+
+    def get_total_returned_amount(self, obj):
+        return_map = self.context.get('purchase_return_map', {})
+        total = Decimal('0')
+        for item in obj.items.all():
+            returned = return_map.get(item.product_id, 0)
+            total += returned * (item.price or Decimal('0'))
+        return total.quantize(Decimal('0.01'))
+
+    def get_net_total(self, obj):
+        return (obj.total - self.get_total_returned_amount(obj)).quantize(Decimal('0.01'))
+
     def get_update_tier(self, obj):
         return PurchaseUpdateTierMixin().get_update_tier(obj)
