@@ -5,7 +5,8 @@ from dashboard.apis.views import (
     SalesTrendAPIView,
     TopProductsAPIView,
     MonthlyComparisonAPIView,
-    RecentActivityAPIView
+    RecentActivityAPIView,
+    ExpenseSummaryAPIView,
 )
 
 urlpatterns = [
@@ -18,4 +19,5 @@ urlpatterns = [
     path('dashboard/top-products/', TopProductsAPIView.as_view(), name='dashboard-top-products'),
     path('dashboard/monthly-comparison/', MonthlyComparisonAPIView.as_view(), name='dashboard-monthly-comparison'),
     path('dashboard/recent-activity/', RecentActivityAPIView.as_view(), name='dashboard-recent-activity'),
+    path('dashboard/expenses/', ExpenseSummaryAPIView.as_view(), name='dashboard-expenses'),
 ]

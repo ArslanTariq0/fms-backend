@@ -15,6 +15,7 @@ from product.models import Product
 from inventory.models import Ledger, Inventory
 from customer.models import Customer
 from supplier.models import Supplier
+from expense.models import Expense
 from utils.helpers import get_net_profit
 from .serializers import (
     DashboardDataSerializer,
@@ -39,7 +40,8 @@ class DashboardAPIView(APIView):
                 'top_products_data': self._get_top_products_data(),
                 'monthly_comparison_data': self._get_monthly_comparison_data(),
                 'recent_sales_data': self._get_recent_sales_data(),
-                'recent_purchases_data': self._get_recent_purchases_data()
+                'recent_purchases_data': self._get_recent_purchases_data(),
+                'expense_data': self._get_expense_summary_data(),
             }
 
             return Response(dashboard_data, status=status.HTTP_200_OK)
@@ -140,11 +142,15 @@ class DashboardAPIView(APIView):
             entry_type=Ledger.EntryType.SALE_RETURN,
         ).aggregate(total=Sum("total_price"))["total"] or Decimal("0")
 
-        overall_cogs= overall_cogs_of_sale - overall_cogs_of_sale_return
+        overall_cogs = overall_cogs_of_sale - overall_cogs_of_sale_return
 
+        # Operating expenses (all time)
+        overall_expenses = Expense.objects.aggregate(
+            total=Sum('amount')
+        )['total'] or Decimal('0')
 
-
-        overall_net_profit = overall_revenue - overall_cogs
+        # Gross Profit − Operating Expenses = Net Profit
+        overall_net_profit = overall_revenue - overall_cogs - overall_expenses
 
         # ── Current Year Net Profit ──────────────────────────────────────────
         current_year_profit = get_net_profit(first_day_of_year, today)
@@ -192,6 +198,7 @@ class DashboardAPIView(APIView):
                 'value': float(overall_net_profit),
                 'revenue': float(overall_revenue),
                 'cogs': float(overall_cogs),
+                'expenses': float(overall_expenses),
             },
             'netProfitCurrentYear': {
                 'value': float(current_year_profit),
@@ -313,6 +320,71 @@ class DashboardAPIView(APIView):
             for item in category_sales
         ]
 
+    def _get_expense_summary_data(self):
+        """Expense KPIs and breakdowns — does not affect any existing calculations."""
+        today = timezone.now().date()
+        first_day_of_month = today.replace(day=1)
+        first_day_of_year = today.replace(month=1, day=1)
+
+        # Today's total expenses
+        today_total = Expense.objects.filter(
+            expense_date=today
+        ).aggregate(total=Sum('amount'))['total'] or Decimal('0')
+
+        # This month's total expenses
+        month_total = Expense.objects.filter(
+            expense_date__gte=first_day_of_month,
+            expense_date__lte=today,
+        ).aggregate(total=Sum('amount'))['total'] or Decimal('0')
+
+        # This year's total expenses
+        year_total = Expense.objects.filter(
+            expense_date__gte=first_day_of_year,
+            expense_date__lte=today,
+        ).aggregate(total=Sum('amount'))['total'] or Decimal('0')
+
+        # Top 5 expense categories this month
+        top_categories = (
+            Expense.objects
+            .filter(expense_date__gte=first_day_of_month, expense_date__lte=today)
+            .values('category__id', 'category__name')
+            .annotate(total=Sum('amount'), count=Count('id'))
+            .order_by('-total')[:5]
+        )
+
+        # Recent 5 expenses
+        recent_expenses = (
+            Expense.objects
+            .select_related('category')
+            .order_by('-expense_date', '-id')[:5]
+        )
+
+        return {
+            'today_total': float(today_total),
+            'month_total': float(month_total),
+            'year_total': float(year_total),
+            'top_categories_this_month': [
+                {
+                    'category_id': row['category__id'],
+                    'category_name': row['category__name'],
+                    'total': float(row['total']),
+                    'count': row['count'],
+                }
+                for row in top_categories
+            ],
+            'recent_expenses': [
+                {
+                    'id': e.id,
+                    'title': e.title,
+                    'category': e.category.name,
+                    'amount': float(e.amount),
+                    'expense_date': e.expense_date.isoformat(),
+                    'payment_method': e.payment_method,
+                }
+                for e in recent_expenses
+            ],
+        }
+
     def _get_recent_sales_data(self, limit=5):
         """Get recent sales"""
         recent_sales = Sale.objects.select_related(
@@ -422,6 +494,21 @@ class MonthlyComparisonAPIView(APIView):
                 {'error': str(e)},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+
+
+class ExpenseSummaryAPIView(APIView):
+    """
+    Separate endpoint for expense summary data.
+    GET: Returns today/month/year totals, top categories, and recent expenses.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        try:
+            view = DashboardAPIView()
+            return Response(view._get_expense_summary_data(), status=status.HTTP_200_OK)
+        except Exception as e:
+            return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class RecentActivityAPIView(APIView):

@@ -40,4 +40,7 @@ urlpatterns = [
     # Notifications
     path("api/", include("notifications.urls")),
 
+    # Expense
+    path("api/", include("expense.urls")),
+
 ]+ static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
