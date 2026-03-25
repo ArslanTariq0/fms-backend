@@ -8,7 +8,7 @@ from django.utils import timezone
 from datetime import timedelta, date
 from decimal import Decimal
 
-from adjustments.models import SaleReturn
+from adjustments.models import SaleReturn, SaleReturnItem
 from sales.models import Sale, SaleItem, SalePayment
 from purchase.models import Purchase, PurchaseItem, PurchasePayment
 from product.models import Product
@@ -247,25 +247,61 @@ class DashboardAPIView(APIView):
         today = timezone.now().date()
         first_day_of_month = today.replace(day=1)
 
-        # Get top products from sale items
-        top_products = SaleItem.objects.filter(
+        # Proportional discounted revenue per item: (quantity * price) * (sale__total / sale__subtotal)
+        # Uses Coalesce to avoid division by zero on sales with subtotal = 0
+        item_revenue = ExpressionWrapper(
+            F('quantity') * F('price') * F('sale__total') / Coalesce(F('sale__subtotal'), 1),
+            output_field=DecimalField(max_digits=14, decimal_places=2)
+        )
+
+        # Sales revenue per product (proportionally discounted)
+        sales_qs = SaleItem.objects.filter(
             sale__sale_date__gte=first_day_of_month,
             sale__sale_date__lte=today
-        ).values(
-            'product__product_name'
-        ).annotate(
-            total_revenue=Sum(F('sale__total')),
+        ).values('product__product_name').annotate(
+            total_revenue=Sum(item_revenue),
             total_quantity=Sum('quantity')
-        ).order_by('-total_revenue')[:limit]
+        )
 
-        return [
-            {
-                'name': item['product__product_name'],
-                'revenue': float(item['total_revenue']),
-                'quantity': item['total_quantity']
+        # Returned revenue per product (only APPROVED returns in the same period)
+        return_item_revenue = ExpressionWrapper(
+            F('quantity') * F('price') * F('sale_return__total') / Coalesce(F('sale_return__subtotal'), 1),
+            output_field=DecimalField(max_digits=14, decimal_places=2)
+        )
+        returns_qs = SaleReturnItem.objects.filter(
+            sale_return__status=SaleReturn.ReturnStatus.APPROVED,
+            sale_return__return_date__gte=first_day_of_month,
+            sale_return__return_date__lte=today
+        ).values('product__product_name').annotate(
+            returned_revenue=Sum(return_item_revenue),
+            returned_quantity=Sum('quantity')
+        )
+
+        # Build a lookup of returned revenue/quantity by product name
+        returns_map = {
+            r['product__product_name']: {
+                'revenue': r['returned_revenue'] or Decimal('0'),
+                'quantity': r['returned_quantity'] or 0,
             }
-            for item in top_products
-        ]
+            for r in returns_qs
+        }
+
+        # Combine: net revenue = sales revenue - returned revenue
+        products = []
+        for item in sales_qs:
+            name = item['product__product_name']
+            ret = returns_map.get(name, {'revenue': Decimal('0'), 'quantity': 0})
+            net_revenue = float((item['total_revenue'] or Decimal('0')) - ret['revenue'])
+            net_quantity = (item['total_quantity'] or 0) - ret['quantity']
+            products.append({
+                'name': name,
+                'revenue': net_revenue,
+                'quantity': net_quantity,
+            })
+
+        # Sort by net revenue descending and return top N
+        products.sort(key=lambda x: x['revenue'], reverse=True)
+        return products[:limit]
 
     def _get_monthly_comparison_data(self):
         """Compare current month vs previous month by category"""
