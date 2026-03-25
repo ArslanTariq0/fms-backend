@@ -254,7 +254,7 @@ class DashboardAPIView(APIView):
         ).values(
             'product__product_name'
         ).annotate(
-            total_revenue=Sum(F('quantity') * F('price')),
+            total_revenue=Sum(F('sale__total')),
             total_quantity=Sum('quantity')
         ).order_by('-total_revenue')[:limit]
 
