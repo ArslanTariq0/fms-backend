@@ -376,22 +376,26 @@
             background: #1B3A8C;
             padding: 10px 12px;
             display: flex;
-            justify-content: space-between;
+            flex-direction: column;
             align-items: center;
+            justify-content: center;
+            gap: 3px;
         }
 
         .g-label {
-            font-size: 10.5px;
+            font-size: 10px;
             font-weight: 600;
             text-transform: uppercase;
-            letter-spacing: 1px;
+            letter-spacing: 1.2px;
             color: rgba(255,255,255,0.65);
+            white-space: nowrap;
         }
 
         .g-val {
-            font-size: 21px;
+            font-size: 20px;
             font-weight: 700;
             color: #fff;
+            white-space: nowrap;
         }
 
         /* Amount in words */
@@ -592,7 +596,7 @@
                 </div>
                 <div class="company-contact-item">
                     <span class="icon">@</span>
-                    info@ajgroup.com.pk
+                    info@ajgroup.com
                 </div>
             </div>
         </div>
@@ -816,7 +820,7 @@
     <div class="footer">
         <div class="footer-contact">
             Chak 708 Nehar Wala Chowk Kamalia, Toba Tek Singh, Punjab, Pakistan &nbsp;|&nbsp;
-            Tel: 0315-2222708 &nbsp;|&nbsp; info@ajgroup.com.pk
+            Tel: 0315-2222708 &nbsp;|&nbsp; info@ajgroup.com
         </div>
         Computer-generated invoice · <strong>AJ Group</strong> · All transactions are subject to company terms &amp; conditions.<br>
         <span class="gen-date">Generated: {{ generated_date }}</span>
